@@ -43,21 +43,42 @@ room from Gladys:
 - only between **12 °C** and the **ceiling** (22 °C by default, 16 to 25 °C);
   one decimal at most; anything else is refused, nothing sent;
 - the room is read first (never a value kept in memory), the new setpoint is
-  sent within 3.5 s or refused unsent, then read back: success only when
-  Ngenic shows the value asked. Otherwise the answer says "not yet applied" or
-  "sent, without confirmation" and Ngenic is read again 5 and 20 s later; such a
-  setpoint is never sent again on its own (the frost floor below excepted);
+  sent within 2.7 s or refused unsent, then read back: success only when
+  Ngenic shows the value asked (the answer comes within about 3.3 s). Otherwise
+  the answer says "not yet applied" or "sent, without confirmation" and Ngenic
+  is read again 5 and 20 s later, unless a rate-limit pause holds the reads
+  (then at the end of the pause); such a setpoint is never sent again on its
+  own (the frost floor below excepted);
+- only `targetTemperature` is sent: the room that drives the heating
+  (`activeControl`, chosen in the Ngenic app) is never changed;
 - one command at a time per room (rooms in parallel);
 - Ngenic takes hours to reach a new setpoint (water heating is slow).
 
-**Exactly 12 °C is the frost floor** and is protective: it is sent even with
-the box unticked, during a rate-limit pause and without reading the room
-first. It is kept in `/data` until a read shows it applied, and sent again by
-the next reads while the room still shows the setpoint it replaced (3 times at
-most, for 24 h at most); a setpoint changed in the Ngenic app meanwhile is not
-overwritten. A command of the same room that had not left yet when the floor
-was asked is dropped. It needs a valid token: without a configuration it waits
-for one. If not seen applied after 3 re-sends, the status says so.
+**Exactly 12 °C is the frost floor** and is protective: a click sends it even
+with the box unticked, during a rate-limit pause, while `/data` is slow or
+unreadable and without reading the room first. Only `{"targetTemperature": 12}`
+is sent. When Ngenic does not confirm it, it is kept in `/data` with the
+setpoint(s) it replaced (the one last read, and that of a command of the room
+still under way), and the following reads decide: each one reads **that room
+again for it** (a dedicated GET, never the values kept in memory, never sooner
+than 1 min after its last send). If the room shows 12 °C, done. If it still
+shows a setpoint it replaced, the floor is sent again (3 times at most, for
+24 h at most, restarts included). Any other value read (changed in the Ngenic
+app meanwhile) is not overwritten: the floor is dropped (only a change made in
+the instant between that read and the re-send could be). If the setpoint it
+replaced is unknown (no read yet, or the room already showed 12 °C), it is
+**never sent again on its own**. After a restart or a new token, a kept floor
+is never sent blind: the room is read first, with the same rules.
+
+The floor is refused, nothing sent: without a token in the configuration, with
+the token Ngenic refused, when Ngenic answers 401 or 404 to it (the room is
+gone), or when the room is no longer on the account. A command of the same room
+that had not left yet when the floor was asked is dropped; one asked after it
+and accepted by Ngenic cancels its re-sends, one asked before it never does.
+Ngenic heats according to the room chosen as `activeControl` in its app: a
+floor confirmed on another room may change nothing to the heating. If not seen
+applied after 3 re-sends (or its replaced setpoint unknown), the status says
+so.
 
 ## Failures
 
@@ -69,9 +90,11 @@ for one. If not seen applied after 3 re-sends, the status says so.
 - **Rate limit** (HTTP 429, or `X-RateLimit-Remaining` at 0): a pause of 1 min
   to 6 h following Ngenic's `Retry-After` / reset time, kept across restarts;
   only the frost floor goes through. A 5xx pauses only the Tune system that
-  failed.
-- `/data` unreadable: nothing is read, the file is read again every 10 s and
-  never overwritten meanwhile; the button reads Ngenic anyway.
+  failed; a 5xx of the list of Tune systems pauses the account (status
+  "Ngenic is failing").
+- `/data` unreadable, or not answering within 3 s: nothing is read, the file
+  is read again every 10 s and never overwritten meanwhile; the button reads
+  Ngenic anyway, and a frost floor click still leaves.
 
 ## Privacy
 

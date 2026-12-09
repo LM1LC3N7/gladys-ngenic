@@ -100,6 +100,7 @@ test('the state is repaired and bounded: pauses at most 6 h, future floors inval
         a_b: { at: now - HOUR, sends: 9, from: 21 },
         c_d: { at: now + HOUR, sends: 0, from: 21 },
         e_f: { at: now - 30 * HOUR, sends: 0 },
+        g_h: { at: now - HOUR, sends: 0, from: [18, 'x', 99, 20.5, 1, 2, 3] },
       },
       sourceTimes: { 'a_b:temperature': now - 1000, 'x:y': 'no', __proto__: { z: 1 } },
       extra: 'ignored',
@@ -110,8 +111,11 @@ test('the state is repaired and bounded: pauses at most 6 h, future floors inval
   assert.equal(m.refused, null);
   assert.equal(m.pausedUntil, now + TIMINGS.pauseMax);
   assert.deepEqual(Object.keys(m.tunePauses), ['ok-1']);
-  assert.deepEqual(Object.keys(m.floors), ['a_b']);
+  assert.deepEqual(Object.keys(m.floors), ['a_b', 'g_h']);
   assert.equal(m.floors.a_b.sends, 3);
+  // `from`: a list of setpoints; anything else (an old single value) = unknown, never re-sent.
+  assert.deepEqual(m.floors.a_b.from, []);
+  assert.deepEqual(m.floors.g_h.from, [18, 20.5, 1, 2]);
   assert.deepEqual(Object.keys(m.sourceTimes), ['a_b:temperature']);
   assert.equal(serializeMemory(m).extra, undefined);
   assert.deepEqual(normalizeMemory('garbage', now).floors, {});

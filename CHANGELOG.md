@@ -17,7 +17,8 @@ the notes of the version's GitHub Release.
   one per Tune system (outdoor temperature, status), read every 5 minutes.
 - Setpoint changes, off by default, within 12 °C and a ceiling (22 °C by
   default, 25 °C at most), confirmed by a read-back; the frost floor (12 °C)
-  is protective, kept in /data and re-sent by the reads (3 times at most).
+  is protective, kept in /data and re-sent (3 times at most) only after a
+  fresh read of the room still showing the setpoint it replaced.
 - Token refused: stop persisted (two 8-bit fingerprints), lifted by a new
   token or the "Test the connection" button; rate limits (429,
   X-RateLimit-*) paused and persisted.

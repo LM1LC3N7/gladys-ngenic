@@ -116,6 +116,8 @@ export const TIMINGS = {
   staleAfter: 2 * HOUR,
   /** /data unreadable: read again every 10 s, one read at a time. */
   storeRetry: 10 * SECOND,
+  /** /data slow or frozen: a load is "unreadable" after this; a save never holds a read longer. */
+  storeBound: 3 * SECOND,
   /** The publisher sends what is pending every second; unchanged states again every 30 min. */
   flushInterval: SECOND,
   stateHeartbeat: 30 * MINUTE,
@@ -124,13 +126,13 @@ export const TIMINGS = {
   /** The button waits 30 s in Gladys: it answers by 25 s, the read going on if longer. */
   testBudget: 25 * SECOND,
   /**
-   * Commands (Gladys waits 5 s for the ack): the fresh read and the write
-   * must leave by 3.5 s after the click, or the command is refused unsent;
-   * the write and its read-back are awaited until 4.3 s, after which the
-   * command is "sent, without confirmation".
+   * Commands (Gladys waits 5 s for the ack, ~3.5 s is the rule): the fresh
+   * read and the write must leave by 2.7 s after the click, or the command
+   * is refused unsent; the write and its read-back are awaited until 3.3 s,
+   * after which the command is "sent, without confirmation".
    */
-  commandSendBy: 3_500,
-  commandAnswerBy: 4_300,
+  commandSendBy: 2_700,
+  commandAnswerBy: 3_300,
   /** The fresh read of a command: 2 s at most, and 0.3 s left to send after it. */
   commandReadMax: 2_000,
   commandMinRead: 300,
@@ -145,4 +147,6 @@ export const TIMINGS = {
   floorBudget: 250,
   /** A floor kept in /data is re-sent for 24 h at most. */
   floorKeep: 24 * HOUR,
+  /** A kept floor is decided (fresh read, maybe re-sent) at least this long after its last send. */
+  floorSettle: MINUTE,
 };

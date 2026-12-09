@@ -14,7 +14,8 @@
 //   - HTTP 429, or X-RateLimit-Remaining at 0: a pause of the account (the
 //     limit is per account and IP address), Retry-After / X-RateLimit-Reset
 //     kept, 1 min to 6 h, persisted; a 5xx pauses only the Tune system whose
-//     route failed (persisted too); every path honours them, the floor
+//     route failed (persisted too), a 5xx of the list of Tune systems the
+//     account ("Ngenic is failing"); every path honours them, the floor
 //     setpoint (protective) excepted;
 //   - anything else: 30 s, 1, 2, 5 min, never sooner than the interval;
 //   - one Tune system failing never stops the others; a reconnection to
@@ -25,21 +26,30 @@
 //     after the fresh read and right before the request leaves), within
 //     12 °C and the configured ceiling (25 °C at most);
 //   - decided on a fresh read of the room, never on the values kept in
-//     memory, refused when the current setpoint or activeControl is missing;
-//   - sent within 3.5 s of the click or refused unsent; a success only when
+//     memory, refused when the current setpoint is missing; the body is
+//     `{ targetTemperature }` only (the official example), never activeControl;
+//   - sent within 2.7 s of the click or refused unsent; a success only when
 //     a read-back shows the value asked; equal to the previous value = "not
 //     yet applied"; a write that may have reached Ngenic (silence, a dropped
 //     connection, a 429, a 5xx, a status the documentation does not list) is
 //     "sent, without confirmation", never "not sent", never sent again on its
-//     own; spaced reads follow (5 s, 20 s);
+//     own; spaced reads follow (5 s, 20 s), skipped during a pause;
 //   - one command at a time per room, rooms in parallel (a scene setting
 //     five rooms sets them all);
 //   - the floor (exactly 12 °C, frost protection) is protective: never
 //     refused by the option, a pause, a missing read, another command or
-//     /data; kept in /data until a read shows it, re-sent by the reads that
-//     still show the setpoint it replaced (3 times at most, 24 h at most);
-//     a command of the room that leaves after it is refused unsent, one that
-//     Ngenic accepted afterwards cancels its re-sends.
+//     /data; refused unsent without a usable token (none, or the refused one).
+//     Its body is `{ targetTemperature: 12 }` only. Kept in /data with the
+//     setpoints it replaced (`from`: the value last read, and the value of a
+//     command of the room that may still land), until a read shows it.
+//     A re-send (3 at most, 24 h at most) is decided only on a GET of that
+//     room made for it (after a poll, at start, after a new token, when /data
+//     comes back; never on the poll's own read nor on memory), at least 1 min
+//     after its last send, and only when that read still shows a value of
+//     `from`: any other value (changed in the Ngenic app) or an unknown `from`
+//     drops it. A command of the room that leaves after it is refused unsent;
+//     one that arrived after it and that Ngenic accepted cancels its re-sends,
+//     an older one never does.
 //
 // Clocks: `monotonic` for every wait, pause, guard and decision; the wall
 // clock only for /data (and the age of a measurement, against the Date header
@@ -100,6 +110,7 @@ function numberOf(value) {
 /** Setpoints compare in tenths of °C. */
 const tenthsOf = (celsius) => (celsius === undefined ? undefined : Math.round(celsius * 10));
 const FLOOR = SETPOINT.min * 10;
+const TIMED_OUT = Symbol('timed out');
 
 const roomKey = (tuneId, roomId) => `${tuneId}_${roomId}`;
 
@@ -150,8 +161,8 @@ export class NgenicApp {
     this.published = undefined;
     this.badge = undefined;
     this.lastTestAt = -Infinity;
-    /** Rooms with a command in flight, and the end of their spacing. */
-    this.inFlight = new Set();
+    /** Rooms with a command in flight ({ tenths, floors }: its value, the floors seen on arrival), and the end of their spacing. */
+    this.inFlight = new Map();
     this.quietUntil = new Map();
     /** `${tune}_${room}` -> { from, expected, moved, until }: a setpoint sent, not seen yet. */
     this.guards = new Map();
@@ -159,13 +170,29 @@ export class NgenicApp {
     this.writes = 0;
     /** `${tune}_${room}` -> floor arrivals: a command older than one is never sent. */
     this.floorSeq = new Map();
+    /** Floors under a fresh read (one at a time per room), and their last send (monotonic). */
+    this.floorChecks = new Set();
+    this.floorSentAt = new Map();
     this.floorGivenUp = false;
+    /** The token of the first start (the one a restart reads from Gladys). */
+    this.firstToken = undefined;
+    /** Why the account pauses: 'rate' (429, X-RateLimit) or 'down' (5xx of the list). */
+    this.pauseKind = 'rate';
     /** The account pause (429), in monotonic time; mirrors memory.pausedUntil. */
     this.pausedUntil = 0;
     this.tunePausedUntil = new Map();
     this.configTimer = undefined;
     this.configAttempt = 0;
     this.configFailures = 0;
+  }
+
+  /** `promise`, or `TIMED_OUT` after `ms` (the app's timers): /data never holds anything unbounded. */
+  within(promise, ms) {
+    let handle;
+    const limit = new Promise((resolve) => {
+      handle = this.timers.setTimeout(() => resolve(TIMED_OUT), ms);
+    });
+    return Promise.race([promise, limit]).finally(() => this.timers.clearTimeout(handle));
   }
 
   // --- /data -----------------------------------------------------------------
@@ -183,7 +210,14 @@ export class NgenicApp {
   async readStore() {
     let result;
     try {
-      result = await this.store.load();
+      // A slow or frozen /data is "unreadable" after 3 s: read again 10 s later.
+      result = await this.within(
+        Promise.resolve().then(() => this.store.load()),
+        TIMINGS.storeBound,
+      );
+      if (result === TIMED_OUT) {
+        result = { status: 'unreadable', code: 'timeout' };
+      }
     } catch (err) {
       result = { status: 'unreadable', code: String(err?.code ?? 'error').slice(0, 20) };
     }
@@ -217,14 +251,31 @@ export class NgenicApp {
     this.storeState = 'ok';
     this.storeCode = undefined;
     this.syncPauses();
+    this.pinRefused();
   }
 
-  /** /data became readable after a failure: the floors it holds leave, the reads resume. */
+  /**
+   * After a restart, the token read from Gladys matches the refused
+   * fingerprints: it is that token (kept in memory), so a new one is always
+   * tried even when its fingerprints coincide. Never for a token typed since.
+   */
+  pinRefused() {
+    if (
+      this.refusedToken === undefined &&
+      this.firstToken !== undefined &&
+      this.config.token === this.firstToken &&
+      matchesRefused(this.memory.refused, this.memory.salt, this.firstToken)
+    ) {
+      this.refusedToken = this.firstToken;
+    }
+  }
+
+  /** /data became readable after a failure: the floors it holds are checked, the reads resume. */
   async afterStoreLoad() {
     if (this.storeState !== 'ok' || this.stopped) {
       return;
     }
-    this.sendKeptFloors();
+    this.verifyFloors(this.account);
     if (this.account && !this.account.running) {
       this.schedule(0);
     }
@@ -318,26 +369,41 @@ export class NgenicApp {
   async start(raw = {}) {
     const previous = this.account;
     this.stopAccount();
-    await previous?.running;
-    this.stopped = false;
-    if (this.storeState === 'loading') {
-      await this.loadMemory();
+    // The read of the old token ends muted (generation); never awaited unbounded.
+    if (previous?.running) {
+      await this.within(previous.running, TIMINGS.storeBound);
     }
+    this.stopped = false;
     this.config = normalizeConfig(raw);
+    if (this.firstToken === undefined) {
+      this.firstToken = this.config.token ?? null;
+    }
+    // The client exists as soon as the token is known: a floor never waits for /data.
     this.account = this.config.problem ? undefined : this.freshAccount(this.config);
+    const generation = this.generation;
     this.seen.clear();
     this.published = undefined;
     this.badge = undefined;
     this.lastStatus = undefined;
     this.publisher.start();
+    if (this.account) {
+      await this.setStatus(false, T.connecting);
+    }
+    if (this.storeState === 'loading') {
+      // Bounded (3 s): slow or frozen, it is "unreadable" and read again in 10 s.
+      await this.loadMemory();
+    }
+    if (generation !== this.generation || this.stopped) {
+      return;
+    }
+    this.pinRefused();
     if (!this.account) {
       // The devices already created are shown unreachable.
       await this.publishAll();
       return;
     }
-    // Floors kept in /data leave now, before any read (protective).
-    this.sendKeptFloors();
-    await this.setStatus(false, T.connecting);
+    // Floors kept in /data: each decided on a fresh read of its room (never sent blind).
+    this.verifyFloors(this.account);
     await this.tick();
   }
 
@@ -362,14 +428,7 @@ export class NgenicApp {
     this.timers.clearTimeout(this.configTimer);
     this.storeTimer = undefined;
     this.configTimer = undefined;
-    let handle;
-    await Promise.race([
-      this.saveMemory(),
-      new Promise((resolve) => {
-        handle = this.timers.setTimeout(resolve, 2 * SECOND);
-      }),
-    ]);
-    this.timers.clearTimeout(handle);
+    await this.within(this.saveMemory(), 2 * SECOND);
   }
 
   clearTimer() {
@@ -489,17 +548,23 @@ export class NgenicApp {
     }
   }
 
-  /** A pause of the whole account: 1 min to 6 h, persisted. */
-  pauseAccount(ms, why) {
+  /**
+   * A pause of the whole account: 1 min to 6 h, persisted. `kind`: 'rate'
+   * (429, X-RateLimit) or 'down' (a 5xx of the list of Tune systems).
+   */
+  pauseAccount(ms, why, kind = 'rate') {
     const wait = Math.min(TIMINGS.pauseMax, Math.max(TIMINGS.pauseMin, ms));
     const until = this.mono() + wait;
     if (until <= this.pausedUntil) {
       return;
     }
     this.pausedUntil = until;
+    this.pauseKind = kind;
     this.memory.pausedUntil = this.wall() + wait;
     void this.saveMemory();
-    this.logger.warn(`Ngenic rate limit (${why}): paused for ${Math.round(wait / 1000)} s`);
+    this.logger.warn(
+      `Ngenic ${kind === 'down' ? 'server error' : 'rate limit'} (${why}): paused for ${Math.round(wait / 1000)} s`,
+    );
   }
 
   /** A pause of one Tune system after a 5xx: 1 min to 6 h, persisted. */
@@ -532,7 +597,7 @@ export class NgenicApp {
         }
         this.pauseTune(tuneId, err, failures - 1);
       } else {
-        this.pauseAccount(err.retryAfterMs ?? this.interval, err.message);
+        this.pauseAccount(err.retryAfterMs ?? this.interval, err.message, 'down');
       }
       return true;
     }
@@ -688,7 +753,7 @@ export class NgenicApp {
     account.wait = undefined;
     account.error = undefined;
     this.observe(account);
-    this.checkFloors(account);
+    this.verifyFloors(account);
   }
 
   /** The reads of one Tune system: its failure stays its own. */
@@ -729,6 +794,8 @@ export class NgenicApp {
       if (this.writes === writes || !data.rooms) {
         data.rooms = new Map(rooms.map((r) => [r.id, r]));
       }
+      // Read again: a refusal of this route met before no longer doubles the next one.
+      data.secondary.delete('rooms');
       data.ok = true;
       data.error = undefined;
       data.failures = 0;
@@ -814,7 +881,8 @@ export class NgenicApp {
       this.refusedToken = this.config.token;
       this.memory.refused = fingerprintsOf(this.memory.salt, this.config.token);
       this.memory.refusedThisRun = true;
-      await this.saveMemory();
+      // Never awaited unbounded: a frozen /data never holds the read (nor a new token).
+      await this.within(this.saveMemory(), TIMINGS.storeBound);
       account.error = 'auth';
       account.wait = undefined;
       this.logger.warn(
@@ -1143,7 +1211,7 @@ export class NgenicApp {
         case 'storage':
           return [false, T.storage(this.storeCode ?? 'error')];
         case 'busy':
-          return [false, withFloor(T.busy(age(account.wait ?? this.interval)))];
+          return [false, withFloor(this.busyText(account.wait ?? this.interval))];
         default:
           return [
             false,
@@ -1153,6 +1221,10 @@ export class NgenicApp {
     }
     if (account.online !== true || !account.tunes) {
       return [false, T.connecting];
+    }
+    if (this.accountPaused()) {
+      // A 429 met by a route of a Tune: the real end of the pause.
+      return [false, withFloor(this.busyText(this.pausedUntil - this.mono()))];
     }
     if (account.tunes.length === 0) {
       return [true, T.noTune];
@@ -1175,6 +1247,10 @@ export class NgenicApp {
       true,
       withFloor(T.connected(account.tunes.length, rooms, failed.join(', ').slice(0, 200))),
     ];
+  }
+
+  busyText(wait) {
+    return this.pauseKind === 'down' ? T.down(age(wait)) : T.busy(age(wait));
   }
 
   /** A device was created (or updated): send its current values at once. */
@@ -1281,7 +1357,7 @@ export class NgenicApp {
     if (this.inFlight.has(key) || received < (this.quietUntil.get(key) ?? -Infinity)) {
       throw this.refusal(ERRORS.stillRunning);
     }
-    this.inFlight.add(key);
+    this.inFlight.set(key, { tenths, floors: this.floorSeq.get(key) ?? 0 });
     try {
       return await this.command(target, tenths, received);
     } finally {
@@ -1351,7 +1427,7 @@ export class NgenicApp {
       throw this.refusal(ERRORS.missingValue);
     }
     const before = tenthsOf(room.target);
-    if (before === undefined || room.activeControl === undefined) {
+    if (before === undefined) {
       throw this.refusal(ERRORS.missingValue);
     }
     if (before === tenths && !this.guardActive(key)) {
@@ -1368,8 +1444,9 @@ export class NgenicApp {
       await account.client.putRoom(
         tuneId,
         roomId,
-        // activeControl sent back as read: the API does not say it is optional on PUT.
-        { targetTemperature: tenths / 10, activeControl: room.activeControl },
+        // The official example: targetTemperature only (activeControl, the room
+        // that drives the heating, is the Ngenic app's choice: never sent).
+        { targetTemperature: tenths / 10 },
         {
           startBy: sendBy,
           answerBy,
@@ -1398,10 +1475,11 @@ export class NgenicApp {
       this.followUp(account, key);
       throw this.refusal(ERRORS.sentUnconfirmed(reason));
     }
-    // Accepted by Ngenic: a floor of this room asked before is superseded.
+    // Accepted by Ngenic: a floor of this room asked before this command
+    // arrived is superseded; one asked after it (this command left first) is not.
     this.guard(key, { from: before, expected: tenths });
     this.followUp(account, key);
-    if (this.memory.floors[key]) {
+    if (this.memory.floors[key] && (this.floorSeq.get(key) ?? 0) === floors) {
       delete this.memory.floors[key];
       void this.saveMemory();
     }
@@ -1472,35 +1550,36 @@ export class NgenicApp {
 
   /**
    * Exactly 12 °C: frost protection. Kept in /data first (without waiting for
-   * it), sent at once without a fresh read, tried again within 250 ms when it
-   * did not leave; a success only when a read-back shows it, else kept and
-   * re-sent by the reads (3 times at most).
+   * it), sent at once without a fresh read (a click), tried again within
+   * 250 ms when it did not leave; a success only when a read-back shows it.
+   * Refused unsent without a usable token. Its re-sends: verifyFloor.
    */
   async floorCommand({ tuneId, roomId }, received) {
     const key = roomKey(tuneId, roomId);
     this.floorSeq.set(key, (this.floorSeq.get(key) ?? 0) + 1);
     this.floorGivenUp = false;
-    const known = tenthsOf(this.account?.data.get(tuneId)?.rooms?.get(roomId)?.target);
-    this.memory.floors[key] = {
-      at: this.wall(),
-      sends: 0,
-      from: known === undefined || known === FLOOR ? null : known / 10,
-    };
+    const account = this.account;
+    if (!account || this.isRefused(this.config.token)) {
+      // Nothing can leave: nothing kept either (a later token never sends it blind).
+      delete this.memory.floors[key];
+      void this.saveMemory();
+      throw this.refusal(account ? ERRORS.floorTokenRefused : ERRORS.floorNoToken);
+    }
+    this.memory.floors[key] = { at: this.wall(), sends: 0, from: this.replacedBy(key) };
     void this.saveMemory();
     // Any guard of this room: the floor is what is expected now.
     this.guards.delete(key);
-    const account = this.account;
-    if (!account) {
-      throw this.refusal(ERRORS.floorNotSent('no token'));
-    }
     const answerBy = received + TIMINGS.commandAnswerBy;
     const result = await this.sendFloor(account, tuneId, roomId, { answerBy, retry: true });
     if (result === 'refused') {
       throw this.refusal(ERRORS.refused('HTTP 401/404'));
     }
+    const resend = this.memory.floors[key]?.from.length > 0;
     if (result !== 'accepted') {
       throw this.refusal(
-        result === 'not sent' ? ERRORS.floorNotSent('network') : ERRORS.floorPending,
+        result === 'not sent'
+          ? ERRORS.floorNotSent('network', resend)
+          : ERRORS.floorPending(resend),
       );
     }
     let room;
@@ -1510,16 +1589,40 @@ export class NgenicApp {
       }
       room = roomOf((await account.client.room(tuneId, roomId, { answerBy })).data);
     } catch {
-      throw this.refusal(ERRORS.floorPending);
+      throw this.refusal(ERRORS.floorPending(resend));
     }
     if (tenthsOf(room?.target) !== FLOOR) {
-      throw this.refusal(ERRORS.floorPending);
+      throw this.refusal(ERRORS.floorPending(resend));
     }
     this.floorSeen(key);
     this.observeRoom(account, tuneId, roomId, room);
   }
 
-  /** The floor seen applied: it leaves /data. */
+  /**
+   * The setpoints (°C) a floor of this room replaces, at its arrival: the
+   * value last read, and those of commands of the room that may still land
+   * (in flight, or sent without confirmation). Empty when the value last read
+   * is unknown or already 12 °C: such a floor is never re-sent.
+   */
+  replacedBy(key) {
+    const [tuneId, roomId] = key.split('_');
+    const known = tenthsOf(this.account?.data.get(tuneId)?.rooms?.get(roomId)?.target);
+    if (known === undefined || known === FLOOR) {
+      return [];
+    }
+    const values = new Set([known]);
+    const flying = this.inFlight.get(key);
+    if (flying) {
+      values.add(flying.tenths);
+    }
+    if (this.guardActive(key)) {
+      values.add(this.guards.get(key).expected);
+    }
+    values.delete(FLOOR);
+    return [...values].map((v) => v / 10);
+  }
+
+  /** The floor seen applied (or dropped): it leaves /data. */
   floorSeen(key) {
     if (this.memory.floors[key]) {
       delete this.memory.floors[key];
@@ -1528,25 +1631,29 @@ export class NgenicApp {
   }
 
   /**
-   * One send of the floor (no option, no pause, no fresh read). Resolves
-   * 'accepted' (2xx), 'refused' (401/404), 'uncertain' (it may have left)
-   * or 'not sent'. `retry`: a second try within 250 ms if the first did not
-   * leave.
+   * One send of the floor: `{ targetTemperature: 12 }` only (no option, no
+   * pause). Resolves 'accepted' (2xx), 'refused' (401/404), 'uncertain' (it
+   * may have left) or 'not sent'. `retry`: a second try within 250 ms if the
+   * first did not leave.
    */
   async sendFloor(account, tuneId, roomId, { answerBy, retry = false }) {
     const key = roomKey(tuneId, roomId);
     const started = this.mono();
-    const active = account.data.get(tuneId)?.rooms?.get(roomId)?.activeControl;
-    const body = {
-      targetTemperature: SETPOINT.min,
-      ...(active === undefined ? {} : { activeControl: active }),
-    };
     for (let attempt = 0; ; attempt += 1) {
+      if (this.isRefused(this.config.token)) {
+        return 'not sent';
+      }
+      this.floorSentAt.set(key, this.mono());
       try {
         this.logger.info('Ngenic floor setpoint (frost protection): 12 °C');
-        await account.client.putRoom(tuneId, roomId, body, {
-          ...(answerBy === undefined ? {} : { answerBy }),
-        });
+        await account.client.putRoom(
+          tuneId,
+          roomId,
+          { targetTemperature: SETPOINT.min },
+          {
+            ...(answerBy === undefined ? {} : { answerBy }),
+          },
+        );
         this.writes += 1;
         return 'accepted';
       } catch (err) {
@@ -1564,62 +1671,115 @@ export class NgenicApp {
         if (!retry || attempt > 0 || this.mono() - started >= TIMINGS.floorBudget) {
           return 'not sent';
         }
+      } finally {
+        this.floorSentAt.set(key, this.mono());
       }
-    }
-  }
-
-  /** The floors kept in /data (a restart): sent once now, before any read. */
-  sendKeptFloors() {
-    const account = this.account;
-    if (!account || this.storeState !== 'ok') {
-      return;
-    }
-    for (const [key, floor] of Object.entries(this.memory.floors)) {
-      const [tuneId, roomId] = key.split('_');
-      if (floor.sends >= LIMITS.floorResends || !tuneId || !roomId) {
-        continue;
-      }
-      floor.sends += 1;
-      void this.saveMemory();
-      void this.sendFloor(account, tuneId, roomId, {}).catch(() => {});
     }
   }
 
   /**
-   * After a read: a floor seen applied leaves /data; one contradicted (the
-   * room still shows the setpoint it replaced) is sent again, 3 times at
-   * most; a third value (set in the Ngenic app since) is not overwritten.
+   * The floors kept (this run or /data): each one decided on a GET of its
+   * room made for it, never on the poll's read nor on memory. Called after a
+   * poll, at start (a restart, a new token) and when /data comes back.
    */
-  checkFloors(account) {
-    for (const [key, floor] of Object.entries(this.memory.floors)) {
-      const [tuneId, roomId] = key.split('_');
-      const data = account.data.get(tuneId);
-      if (!data?.ok || !data.rooms?.has(roomId)) {
-        continue;
-      }
-      const shown = tenthsOf(data.rooms.get(roomId).target);
-      if (shown === undefined) {
-        continue;
-      }
-      if (shown === FLOOR) {
-        this.floorSeen(key);
-        continue;
-      }
-      if (floor.from !== null && shown !== tenthsOf(floor.from)) {
-        this.logger.info('Ngenic floor: the room shows another setpoint set since: not sent again');
-        this.floorSeen(key);
-        continue;
-      }
-      if (floor.sends >= LIMITS.floorResends) {
-        this.logger.warn('Ngenic floor: not seen applied after 3 re-sends: given up');
-        this.floorGivenUp = true;
-        this.floorSeen(key);
-        continue;
-      }
-      floor.sends += 1;
-      void this.saveMemory();
-      void this.sendFloor(account, tuneId, roomId, {}).catch(() => {});
+  verifyFloors(account) {
+    if (!account || account !== this.account || this.stopped) {
+      return;
     }
+    if (this.isRefused(this.config.token)) {
+      return;
+    }
+    for (const key of Object.keys(this.memory.floors)) {
+      if (this.floorChecks.has(key)) {
+        continue;
+      }
+      this.floorChecks.add(key);
+      this.verifyFloor(account, key)
+        .catch(() => {})
+        .finally(() => this.floorChecks.delete(key));
+    }
+  }
+
+  /**
+   * A kept floor: read the room now (through a pause: protective); 12 °C
+   * shown: seen; a value of `from` shown: sent again (3 times at most); any
+   * other value (changed in the Ngenic app), or `from` unknown: dropped, never
+   * sent. Decided at least 1 min after its last send; a command of the room
+   * newer than the floor and still running: decided at the next poll.
+   */
+  async verifyFloor(account, key) {
+    const floor = this.memory.floors[key];
+    const [tuneId, roomId] = key.split('_');
+    if (!floor || !tuneId || !roomId) {
+      return;
+    }
+    if (this.mono() - (this.floorSentAt.get(key) ?? -Infinity) < TIMINGS.floorSettle) {
+      return;
+    }
+    const generation = this.generation;
+    const seq = this.floorSeq.get(key) ?? 0;
+    let room;
+    try {
+      room = roomOf((await account.client.room(tuneId, roomId)).data);
+    } catch (err) {
+      if (err?.code === CODES.HTTP && err.status === 404 && this.memory.floors[key] === floor) {
+        this.logger.info('Ngenic floor: the room is no longer on the account: dropped');
+        this.floorSeen(key);
+        return;
+      }
+      if (err instanceof NgenicError) {
+        this.block(err, tuneId);
+      }
+      // Not read: decided by the next poll.
+      return;
+    }
+    // A new floor, a newer command accepted, another token: this read decides nothing.
+    if (
+      generation !== this.generation ||
+      this.memory.floors[key] !== floor ||
+      (this.floorSeq.get(key) ?? 0) !== seq ||
+      this.isRefused(this.config.token)
+    ) {
+      return;
+    }
+    const shown = tenthsOf(room?.target);
+    if (!room || room.id !== roomId || shown === undefined) {
+      return;
+    }
+    if (shown === FLOOR) {
+      this.floorSeen(key);
+      return;
+    }
+    if (floor.from.length === 0) {
+      this.logger.warn(
+        'Ngenic floor: not seen applied, and the setpoint it replaced is unknown: not sent again',
+      );
+      this.floorGivenUp = true;
+      this.floorSeen(key);
+      void this.updateStatus();
+      return;
+    }
+    if (!floor.from.some((value) => tenthsOf(value) === shown)) {
+      this.logger.info('Ngenic floor: the room shows another setpoint set since: not sent again');
+      this.floorSeen(key);
+      return;
+    }
+    if (floor.sends >= LIMITS.floorResends) {
+      this.logger.warn('Ngenic floor: not seen applied after 3 re-sends: given up');
+      this.floorGivenUp = true;
+      this.floorSeen(key);
+      void this.updateStatus();
+      return;
+    }
+    const flying = this.inFlight.get(key);
+    if (flying && flying.floors === seq) {
+      // A command asked after this floor is running: it may replace it.
+      return;
+    }
+    floor.sends += 1;
+    void this.saveMemory();
+    this.logger.info('Ngenic floor: the room still shows the setpoint it replaced: sent again');
+    await this.sendFloor(account, tuneId, roomId, {});
   }
 
   // --- Guards ----------------------------------------------------------------------

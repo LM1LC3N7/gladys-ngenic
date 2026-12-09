@@ -68,7 +68,9 @@ scripts/cover.mjs, scripts/mutants.mjs (+ scripts/mutants.json)
 - **Setpoint**: never a switch nor a writable binary; option checked on
   arrival, after the fresh read and in beforeSend; 12 °C to the ceiling (25 °C
   at most); a success only on a read-back showing the value; never sent again
-  on its own. Exactly 12 °C is protective (see TODO.md).
+  on its own; body `{ targetTemperature }` only. Exactly 12 °C is protective;
+  its re-sends only after a GET of the room made for it, never blind, never
+  over a value it did not replace (see TODO.md).
 - Monotonic clock for every decision; the wall clock only for /data and the
   age of measurements (against Ngenic's Date header).
 - Units only from the core's `DEVICE_FEATURE_UNITS_BY_CATEGORY`.

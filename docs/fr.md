@@ -43,23 +43,44 @@ changer la consigne d’une pièce depuis Gladys :
 - seulement entre **12 °C** et le **plafond** (22 °C par défaut, de 16 à
   25 °C) ; une décimale au plus ; sinon refus, rien envoyé ;
 - la pièce est d’abord relue (jamais une valeur gardée en mémoire), la
-  nouvelle consigne part sous 3,5 s ou est refusée sans envoi, puis elle est
-  relue : réussite seulement si Ngenic montre la valeur demandée. Sinon la
-  réponse dit « pas encore appliquée » ou « envoyée, sans confirmation » et
-  Ngenic est relu 5 et 20 s plus tard ; une telle consigne n’est jamais
-  renvoyée d’elle-même (sauf le plancher hors gel ci-dessous) ;
+  nouvelle consigne part sous 2,7 s ou est refusée sans envoi, puis elle est
+  relue : réussite seulement si Ngenic montre la valeur demandée (réponse en
+  3,3 s environ). Sinon la réponse dit « pas encore appliquée » ou « envoyée,
+  sans confirmation » et Ngenic est relu 5 et 20 s plus tard, sauf pendant une
+  pause de limite de requêtes (alors à la fin de la pause) ; une telle
+  consigne n’est jamais renvoyée d’elle-même (sauf le plancher hors gel
+  ci-dessous) ;
+- seule `targetTemperature` est envoyée : la pièce qui pilote le chauffage
+  (`activeControl`, choisie dans l’application Ngenic) n’est jamais changée ;
 - une commande à la fois par pièce (les pièces en parallèle) ;
 - Ngenic met des heures à atteindre une nouvelle consigne (chauffage à eau lent).
 
-**Exactement 12 °C est la consigne plancher (hors gel)**, protectrice : elle
-part même case décochée, pendant une pause de limite de requêtes et sans
-relire la pièce avant. Elle est gardée dans `/data` jusqu’à ce qu’une lecture
-la montre appliquée, et renvoyée par les lectures suivantes tant que la pièce
-montre la consigne qu’elle remplaçait (3 fois au plus, pendant 24 h au plus) ;
-une consigne changée entre-temps dans l’application Ngenic n’est pas écrasée.
-Une commande de la même pièce pas encore partie quand le plancher est demandé
-est abandonnée. Il faut un jeton valide : sans configuration, elle l’attend.
-Non vue appliquée après 3 renvois, l’état le dit.
+**Exactement 12 °C est la consigne plancher (hors gel)**, protectrice : un
+clic l’envoie même case décochée, pendant une pause de limite de requêtes,
+avec `/data` lent ou illisible et sans relire la pièce avant. Seul
+`{"targetTemperature": 12}` part. Si Ngenic ne la confirme pas, elle est gardée
+dans `/data` avec la ou les consignes qu’elle remplace (la dernière lue, et
+celle d’une commande de la pièce encore en cours), et les lectures suivantes
+décident : chacune **relit cette pièce pour elle** (un GET dédié, jamais les
+valeurs gardées en mémoire, jamais moins d’1 min après son dernier envoi).
+Pièce à 12 °C : terminé. Pièce qui montre encore une consigne remplacée :
+renvoi (3 fois au plus, pendant 24 h au plus, redémarrages compris). Toute
+autre valeur lue (changée entre-temps dans l’application Ngenic) n’est pas
+écrasée : le plancher est abandonné (seul un changement fait dans l’instant
+entre cette lecture et le renvoi pourrait l’être). Si la consigne remplacée est inconnue
+(aucune lecture encore, ou pièce déjà à 12 °C), il n’est **jamais renvoyé de
+lui-même**. Après un redémarrage ou un nouveau jeton, un plancher gardé ne part
+jamais à l’aveugle : la pièce est relue d’abord, mêmes règles.
+
+Le plancher est refusé, rien envoyé : sans jeton dans la configuration, avec
+le jeton refusé par Ngenic, quand Ngenic lui répond 401 ou 404 (pièce
+disparue), ou quand la pièce n’est plus sur le compte. Une commande de la même
+pièce pas encore partie quand le plancher est demandé est abandonnée ; une
+commande demandée après lui et acceptée par Ngenic annule ses renvois, une
+commande demandée avant lui jamais. Ngenic chauffe d’après la pièce choisie
+comme `activeControl` dans son application : un plancher confirmé sur une
+autre pièce peut ne rien changer au chauffage. Non vu appliqué après 3 renvois
+(ou consigne remplacée inconnue), l’état le dit.
 
 ## Pannes
 
@@ -71,9 +92,11 @@ Non vue appliquée après 3 renvois, l’état le dit.
 - **Limite de requêtes** (HTTP 429, ou `X-RateLimit-Remaining` à 0) : une
   pause de 1 min à 6 h selon le `Retry-After` / l’heure de remise à zéro de
   Ngenic, gardée au redémarrage ; seul le plancher hors gel passe. Un 5xx ne
-  met en pause que le système Tune en échec.
-- `/data` illisible : rien n’est lu, le fichier est relu toutes les 10 s et
-  jamais écrasé entre-temps ; le bouton lit Ngenic quand même.
+  met en pause que le système Tune en échec ; un 5xx de la liste des systèmes
+  Tune met le compte en pause (état « Ngenic est en panne »).
+- `/data` illisible, ou sans réponse sous 3 s : rien n’est lu, le fichier est
+  relu toutes les 10 s et jamais écrasé entre-temps ; le bouton lit Ngenic
+  quand même, et un clic sur le plancher hors gel part quand même.
 
 ## Vie privée
 

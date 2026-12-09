@@ -8,9 +8,9 @@ real Ngenic API (no account): first real user feedback needed.
 
 ## Next
 
-- Confirm on a real account: whether PUT /rooms/{room} accepts a body with
-  only `targetTemperature` (the floor sends `activeControl` only when a read
-  gave it), the real X-RateLimit numbers, and the 400/204 answers of
+- Confirm on a real account: that PUT /rooms/{room} applies a body with only
+  `targetTemperature` (the official example; both commands now send only
+  that), the real X-RateLimit numbers, and the 400/204 answers of
   `measurements/latest` for a type a node lacks.
 - Maybe: the setpoint schedules (vacation, `lowestSetpoint`), the energy of
   Ngenic Track (`energy_kWH`), the radio signal.
@@ -38,14 +38,36 @@ real Ngenic API (no account): first real user feedback needed.
   official SetpointSchedule doc; the Homey app's minimum) to 25 °C (Homey
   app's maximum); ceiling 22 °C by default, 16–25 °C. Tenths accepted.
 - Frost floor = exactly 12 °C, protective (fiche: "consigne plancher"):
-  without the option, the pause, the fresh read, /data nor the room queue;
-  one retry within 250 ms when it did not leave; kept in /data with the
-  setpoint it replaced (`from`), re-sent by reads still showing `from` (3 at
-  most, 24 h at most), dropped when a third value appears (changed in the
-  app). Cannot leave without the token (getConfig): it waits for it. A
-  command of the room not yet sent when a floor arrives is dropped
-  (beforeSend); a later command accepted (2xx) cancels its re-sends; an
-  uncertain one does not ("in doubt, the floor goes").
+  a click sends it without the option, the pause, the fresh read, /data nor
+  the room queue; one retry within 250 ms when it did not leave.
+- 2026-12-09 (review r1, I1-I5) — The automatic re-send of the floor made
+  safe rather than removed: kept in /data with `from` = the setpoints it
+  replaced (the value last read, plus the value of a command of the room in
+  flight or under guard), re-sent only after a GET of that room made for it
+  (never the poll's map, never memory), at least 1 min after its last send,
+  and only when that read shows a value of `from` (3 re-sends at most, 24 h,
+  counted across restarts). Any other value = changed in the app: dropped.
+  `from` unknown (no read yet, or the room already at 12 °C): never re-sent
+  (said in the ack and the status). At start, after a new token and when
+  /data comes back, a kept floor is read first, never sent blind (the fiche's
+  "arrêt d'état gardé part d'après /data" gives way to "never overwrite the
+  Ngenic app": a floor is a setpoint, not a stop). Its body is
+  `{ targetTemperature: 12 }` only, never a remembered `activeControl`. A
+  command of the room cancels its re-sends only if it arrived after it and
+  Ngenic accepted it (2xx); an older one landing late never does. Refused
+  unsent, nothing kept, without a token or with the refused one.
+- 2026-12-09 (review r1, I4) — The normal setpoint sends `targetTemperature`
+  only too (official example): `activeControl` picks the room that drives the
+  heating, the Ngenic app's choice; the command no longer needs it in the
+  read.
+- 2026-12-09 (review r1, I5, m5) — /data load bounded to 3 s ("unreadable
+  (timeout)", read again in 10 s); the client exists as soon as the token is
+  known; no save awaited unbounded on the read path; start() waits for the
+  old read 3 s at most. Commands: sent by 2.7 s, answered by 3.3 s (ack under
+  ~3.5 s).
+- 2026-12-09 (review r1, I6) — `timeout-minutes` on the CI jobs; the test
+  cleanup restores the real timers before stop() and bounds it (5 s, real
+  timer). The real-clock test runs at x20 (two periods, ~30 s).
 - Devices: one per room (`ngenic:<tune>_<room>`) and one per Tune
   (`ngenic:<tune>`); the outdoor temperature is the controller's
   `temperature_C` (node type 1). No switch, no writable binary.

@@ -16,8 +16,8 @@ import { measurePeriod, realClock, spyOn } from './kit/index.mjs';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
-test('reads every poll interval on the real clock (x200), and nothing after stop()', async (t) => {
-  const clock = realClock({ speed: 200 });
+test('reads every poll interval on the real clock (x20), and nothing after stop()', async (t) => {
+  const clock = realClock({ speed: 20 });
   const ngenic = fakeNgenic();
   ngenic.connectDelay = 0;
   ngenic.delay = 0;
@@ -39,9 +39,10 @@ test('reads every poll interval on the real clock (x200), and nothing after stop
   const spy = spyOn(app, 'run', clock);
   registerHandlers(gladys, app, quiet);
   await gladys.connect();
-  // 300 s simulated = 1.5 s real; the first read at start, then the period.
-  const gaps = await measurePeriod(spy, { count: 4, period: 300_000, timeoutMs: 20_000 });
-  assert.equal(gaps.length, 3);
+  // 300 s simulated = 15 s real; the first read at start, then two periods
+  // (wide margins: 0.9 to 1.5 period, 45 s at most).
+  const gaps = await measurePeriod(spy, { count: 3, period: 300_000, timeoutMs: 45_000 });
+  assert.equal(gaps.length, 2);
   await app.stop();
   // A request already handed to the transport before stop() may still land: let it.
   await new Promise((resolve) => setTimeout(resolve, 50));

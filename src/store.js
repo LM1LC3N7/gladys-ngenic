@@ -8,8 +8,10 @@
 //     Ngenic refused, so that a restart never sends it again on its own; a
 //     new token is always tried (src/app.js also compares the refused value,
 //     kept in memory only, during the run);
-//   - `floors`: the floor setpoints (protective) not yet seen applied, re-sent
-//     by the reads (3 times at most, 24 h at most);
+//   - `floors`: the floor setpoints (protective) not yet seen applied, with
+//     the setpoints they replaced (`from`, °C; empty: unknown, never re-sent);
+//     re-sent only after a fresh read of the room still showing one of them
+//     (3 times at most, 24 h at most);
 //   - `sourceTimes`: the source time of the last measurement published per
 //     feature, so that a restart never publishes an old measurement as new.
 // Never a secret: no token, no hash of a whole token. Read back bounded
@@ -101,8 +103,8 @@ export function fileStore(
 
 /**
  * For the tests: the same JSON round trip as the file. `failing` refuses
- * every save; `unreadable` (an error code) fails every load; `delay` (ms,
- * through `timers`) slows both.
+ * every save; `unreadable` (an error code) fails every load; `frozenLoad` /
+ * `frozenSave`: the promise never settles.
  */
 export function memoryStore(initial = null, options = {}) {
   return {
@@ -111,8 +113,13 @@ export function memoryStore(initial = null, options = {}) {
     loads: 0,
     failing: options.failing ?? false,
     unreadable: options.unreadable,
+    frozenLoad: options.frozenLoad ?? false,
+    frozenSave: options.frozenSave ?? false,
     async load() {
       this.loads += 1;
+      if (this.frozenLoad) {
+        return new Promise(() => {});
+      }
       if (this.unreadable) {
         return { status: 'unreadable', code: this.unreadable };
       }
@@ -121,6 +128,9 @@ export function memoryStore(initial = null, options = {}) {
         : { status: 'ok', data: JSON.parse(JSON.stringify(this.data)) };
     },
     async save(data) {
+      if (this.frozenSave) {
+        return new Promise(() => {});
+      }
       if (this.failing) {
         throw Object.assign(new Error('EROFS'), { code: 'EROFS' });
       }
@@ -182,8 +192,10 @@ export function normalizeMemory(raw, now) {
       floors[key] = {
         at,
         sends: Math.min(sends, LIMITS.floorResends),
-        // The setpoint the room showed when the floor was asked (null: unknown).
-        from: Number.isFinite(from) && from >= 0 && from <= 40 ? from : null,
+        // The setpoints the floor replaced (none: unknown, never re-sent).
+        from: (Array.isArray(from) ? from : [])
+          .filter((v) => Number.isFinite(v) && v >= 0 && v <= 40)
+          .slice(0, 4),
       };
     }
   }

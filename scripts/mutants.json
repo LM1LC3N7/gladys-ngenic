@@ -110,20 +110,20 @@
   {
     "name": "floor resends unbounded",
     "file": "src/app.js",
-    "from": "      if (floor.sends >= LIMITS.floorResends) {",
-    "to": "      if (false) {"
+    "from": "    if (floor.sends >= LIMITS.floorResends) {",
+    "to": "    if (false) {"
   },
   {
     "name": "floor overwrites a later app change",
     "file": "src/app.js",
-    "from": "if (floor.from !== null && shown !== tenthsOf(floor.from)) {",
+    "from": "if (!floor.from.some((value) => tenthsOf(value) === shown)) {",
     "to": "if (false) {"
   },
   {
     "name": "floor kept after a newer accepted setpoint",
     "file": "src/app.js",
-    "from": "    if (this.memory.floors[key]) {\n      delete this.memory.floors[key];\n      void this.saveMemory();\n    }\n    await this.readBack",
-    "to": "    await this.readBack"
+    "from": "if (this.memory.floors[key] && (this.floorSeq.get(key) ?? 0) === floors) {",
+    "to": "if (false) {"
   },
   {
     "name": "token refusal on any 401",
@@ -172,5 +172,137 @@
     "file": "src/ngenic/http.js",
     "from": "if (size > maxBytes) {",
     "to": "if (false) {"
+  },
+  {
+    "name": "older command cancels a newer floor",
+    "file": "src/app.js",
+    "from": "if (this.memory.floors[key] && (this.floorSeq.get(key) ?? 0) === floors) {",
+    "to": "if (this.memory.floors[key]) {"
+  },
+  {
+    "name": "floor from ignores the command in flight",
+    "file": "src/app.js",
+    "from": "      values.add(flying.tenths);\n",
+    "to": ""
+  },
+  {
+    "name": "floor re-sent on a value it did not replace",
+    "file": "src/app.js",
+    "from": "    if (floor.from.length === 0) {",
+    "to": "    if (false) {"
+  },
+  {
+    "name": "floor re-sent right after its send",
+    "file": "src/app.js",
+    "from": "if (this.mono() - (this.floorSentAt.get(key) ?? -Infinity) < TIMINGS.floorSettle) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "floor re-sends uncounted",
+    "file": "src/app.js",
+    "from": "    floor.sends += 1;\n    void this.saveMemory();\n    this.logger.info",
+    "to": "    void this.saveMemory();\n    this.logger.info"
+  },
+  {
+    "name": "floor with the refused token",
+    "file": "src/app.js",
+    "from": "if (!account || this.isRefused(this.config.token)) {",
+    "to": "if (!account) {"
+  },
+  {
+    "name": "floor 401 uncertain",
+    "file": "src/app.js",
+    "from": "return err.code === CODES.HTTP && err.status === 401 ? 'refused' : 'uncertain';",
+    "to": "return 'uncertain';"
+  },
+  {
+    "name": "beforeSend emptied",
+    "file": "src/app.js",
+    "from": "beforeSend: () => this.checkBeforeSend(generation, account, target, tenths, floors),",
+    "to": "beforeSend: () => {},"
+  },
+  {
+    "name": "5xx never pauses a Tune",
+    "file": "src/app.js",
+    "from": "        this.pauseTune(tuneId, err, failures - 1);",
+    "to": "        return false;"
+  },
+  {
+    "name": "Tune pause not persisted",
+    "file": "src/app.js",
+    "from": "    this.memory.tunePauses = { ...this.memory.tunePauses, [tuneId]: this.wall() + wait };\n",
+    "to": ""
+  },
+  {
+    "name": "Tune pause ignored by reads",
+    "file": "src/app.js",
+    "from": "if (this.tunePaused(tune.id)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "client drops sendWithin",
+    "file": "src/ngenic/client.js",
+    "from": "...(startBy === undefined ? {} : { sendWithin: startBy - now }),",
+    "to": ""
+  },
+  {
+    "name": "already so despite a guard",
+    "file": "src/app.js",
+    "from": "if (before === tenths && !this.guardActive(key)) {",
+    "to": "if (before === tenths) {"
+  },
+  {
+    "name": "old read overwrites the map after a write",
+    "file": "src/app.js",
+    "from": "if (this.writes === writes || !data.rooms) {",
+    "to": "if (true) {"
+  },
+  {
+    "name": "no spacing after a write",
+    "file": "src/app.js",
+    "from": "    this.quietUntil.set(key, this.mono() + TIMINGS.commandSpacing);\n",
+    "to": ""
+  },
+  {
+    "name": "stop waits /data",
+    "file": "src/app.js",
+    "from": "await this.within(this.saveMemory(), 2 * SECOND);",
+    "to": "await this.saveMemory();"
+  },
+  {
+    "name": "save awaited without bound on a refusal",
+    "file": "src/app.js",
+    "from": "await this.within(this.saveMemory(), TIMINGS.storeBound);\n      account.error",
+    "to": "await this.saveMemory();\n      account.error"
+  },
+  {
+    "name": "slow /data load not bounded",
+    "file": "src/app.js",
+    "from": "      if (result === TIMED_OUT) {",
+    "to": "      if (false) {"
+  },
+  {
+    "name": "refused token not pinned at restart",
+    "file": "src/app.js",
+    "from": "      this.refusedToken = this.firstToken;\n",
+    "to": ""
+  },
+  {
+    "name": "rooms hold never cleared",
+    "file": "src/app.js",
+    "from": "      data.secondary.delete('rooms');\n",
+    "to": ""
+  },
+  {
+    "name": "5xx of the list called a rate limit",
+    "file": "src/app.js",
+    "from": "err.message, 'down');",
+    "to": "err.message);"
+  },
+  {
+    "name": "status ignores a pause met by a Tune",
+    "file": "src/app.js",
+    "from": "    if (this.accountPaused()) {\n      // A 429 met",
+    "to": "    if (false) {\n      // A 429 met"
   }
 ]

@@ -26,7 +26,7 @@ function run(dir) {
   return new Promise((resolve) => {
     // eslint-disable-next-line no-unused-vars
     const { NODE_TEST_CONTEXT, ...env } = process.env;
-    const child = spawn(process.execPath, ['--test', '--test-timeout=30000', ...TESTS], {
+    const child = spawn(process.execPath, ['--test', '--test-timeout=60000', ...TESTS], {
       cwd: dir,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
