@@ -38,9 +38,28 @@ real Ngenic API (no account): first real user feedback needed.
   official SetpointSchedule doc; the Homey app's minimum) to 25 °C (Homey
   app's maximum); ceiling 22 °C by default, 16–25 °C. Tenths accepted.
 - Frost floor = exactly 12 °C, protective (fiche: "consigne plancher"):
-  a click sends it without the option, the pause, the fresh read, /data nor
-  the room queue; one retry within 250 ms when it did not leave.
-- 2026-12-09 (review r1, I1-I5) — The automatic re-send of the floor made
+  a click sends it without the option, the pause, the fresh read nor /data;
+  one retry within 250 ms when it did not leave. Since review r3 it takes
+  the room's place like any command (below).
+- 2026-12-09 (review r3, I10, m10; orchestrator's decision) — **The
+  automatic re-send of the frost floor is removed.** Three reviews in a row
+  (r1, r2, r3) found a way for it to overwrite a setpoint of the user (r3:
+  a slow re-send did not hold the room, a 21 °C confirmed in between ended at
+  12 °C). The floor is now a command like the others: sent once when asked
+  (no option, no pause, no fresh read: it protects), in the room's single
+  queue (`takeRoom` / `waitRoom`: one command at a time; it waits for a
+  command already sent within its 2.7 s, skipping that command's read-back,
+  else "nothing sent"; a command not left yet is dropped by `floorSeq`), read
+  back, a success only when the read-back shows 12 °C. Never kept in /data,
+  never sent again by a read, a restart or a new token. A `floors` key left in
+  /data by the earlier build is dropped by `normalizeMemory` (tested). This
+  departs from the fiche's "protectrices hors file, gardées dans /data et
+  renvoyées par les lectures" on purpose: a setpoint is not a stop, and the
+  Ngenic app stays the user's. m10: a write answered 400 or 429 is "sent,
+  without confirmation" (the documentation does not say "not processed"),
+  and when a pause holds the reads the answer says the first read after the
+  pause tells, not "5 and 20 s".
+- 2026-12-09 (review r1, I1-I5; superseded by review r3) — The automatic re-send of the floor made
   safe rather than removed: kept in /data with `from` = the setpoints it
   replaced (the value last read, plus the value of a command of the room in
   flight or under guard), re-sent only after a GET of that room made for it
@@ -55,14 +74,14 @@ real Ngenic API (no account): first real user feedback needed.
   `{ targetTemperature: 12 }` only, never a remembered `activeControl`. An
   older command landing late never cancels its re-sends. Refused unsent,
   nothing kept, without a token or with the refused one.
-- 2026-12-09 (review r2, I8) — A command of the room asked after the floor
+- 2026-12-09 (review r2, I8; superseded by review r3) — A command of the room asked after the floor
   replaces it as soon as it leaves (`beforeSend`: the floor leaves /data
   there), for good until a new floor, whatever its answer: silence, dropped
   connection, 5xx (fiche § 4: "seulement si elle est partie"). The floor is
   kept again only when that command surely did not apply: never sent, or
   answered 3xx/4xx/429 (`leftFor`), and no new floor meanwhile. A command
   still on its way (not left yet) holds the decision to the next read.
-- 2026-12-09 (review r2, m8) — Ngenic does not date a change: a floor
+- 2026-12-09 (review r2, m8; superseded by review r3) — Ngenic does not date a change: a floor
   applied whose answer was lost, then the replaced value put back in the app,
   cannot be told from a floor not applied (A-B-A, said in the docs). Reads of
   the room at 5 s and 20 s after the floor shorten that window: they only see
@@ -101,7 +120,8 @@ real Ngenic API (no account): first real user feedback needed.
   device creation while fresh.
 - Commands per room, rooms in parallel (a scene on 5 rooms); success only on
   a read-back showing the value. A PUT answered 401/404 (documented) =
-  refused; anything else after sending = "sent, without confirmation".
+  refused; anything else after sending (400, 429, 5xx...) = "sent, without
+  confirmation", never sent again on its own.
   Normal setpoint guards live in memory only (90 s): nothing persisted needs
   a save before the first byte.
 - /data: unreadable (EACCES, EIO, EISDIR) = reads wait, reloaded every 10 s,

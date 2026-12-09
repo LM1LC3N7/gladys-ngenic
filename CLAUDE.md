@@ -39,7 +39,7 @@ src/ngenic/errors.js      NgenicError codes
 src/model.js              answers -> checked values (official schema), API datetimes
 src/devices.js            -> Gladys devices (pure), kept features, ids
 src/store.js              /data/ngenic-state.json: pauses, refused fingerprints,
-                          floors, source times; never a secret
+                          source times; never a secret (an old `floors` key dropped)
 src/publisher.js          states within 300/min
 src/config.js             config_schema normalized
 src/constants.js          routes, roles, limits, timings, setpoint bounds
@@ -64,13 +64,15 @@ scripts/cover.mjs, scripts/mutants.mjs (+ scripts/mutants.json)
 - **Token refused** only on a 401 of GET /tunes; no automatic retry; a new
   token is always tried.
 - **Pauses**: 429 / X-RateLimit-Remaining 0 pause the account, a 5xx the Tune;
-  persisted; every path honours them except the frost floor.
+  persisted; every path honours them except a frost floor click.
 - **Setpoint**: never a switch nor a writable binary; option checked on
   arrival, after the fresh read and in beforeSend; 12 °C to the ceiling (25 °C
   at most); a success only on a read-back showing the value; never sent again
-  on its own; body `{ targetTemperature }` only. Exactly 12 °C is protective;
-  its re-sends only after a GET of the room made for it, never blind, never
-  over a value it did not replace (see TODO.md).
+  on its own; body `{ targetTemperature }` only; one command at a time per
+  room (`takeRoom`). Exactly 12 °C is protective (no option, no pause, no
+  fresh read) but takes the room's place too (`waitRoom`, 2.7 s), sent once,
+  read back; **never** kept in /data nor re-sent (removed in review r3, see
+  TODO.md: do not bring an automatic re-send back).
 - Monotonic clock for every decision; the wall clock only for /data and the
   age of measurements (against Ngenic's Date header).
 - Units only from the core's `DEVICE_FEATURE_UNITS_BY_CATEGORY`.

@@ -8,16 +8,14 @@
 //     Ngenic refused, so that a restart never sends it again on its own; a
 //     new token is always tried (src/app.js also compares the refused value,
 //     kept in memory only, during the run);
-//   - `floors`: the floor setpoints (protective) not yet seen applied, with
-//     the setpoints they replaced (`from`, °C; empty: unknown, never re-sent);
-//     re-sent only after a fresh read of the room still showing one of them
-//     (3 times at most, 24 h at most);
 //   - `sourceTimes`: the source time of the last measurement published per
 //     feature, so that a restart never publishes an old measurement as new.
 // Never a secret: no token, no hash of a whole token. Read back bounded
 // (a clock moved or a file edited by hand never gives a pause longer than its
 // maximum; a date in the future is invalid), only known keys of the expected
-// shape (never an inherited or `__proto__` key).
+// shape (never an inherited or `__proto__` key). A `floors` key written by an
+// older version (frost floors kept for re-sends, removed in review r3) is
+// dropped: never read, never sent, never written back.
 //
 // load() tells "missing" (first start) from "unreadable" (EACCES, EIO,
 // EISDIR...: retried every 10 s by the app, never overwritten meanwhile) and
@@ -183,30 +181,6 @@ export function normalizeMemory(raw, now) {
       tunePauses[id] = end;
     }
   }
-  const floors = {};
-  for (const [key, floor] of Object.entries(own(raw, 'floors') ?? {}).slice(0, LIMITS.rooms)) {
-    const at = own(floor, 'at');
-    const sends = own(floor, 'sends');
-    const from = own(floor, 'from');
-    // A floor from the future is invalid; an old one is dropped.
-    if (
-      KEY.test(key) &&
-      Number.isFinite(at) &&
-      at <= now &&
-      now - at < TIMINGS.floorKeep &&
-      Number.isInteger(sends) &&
-      sends >= 0
-    ) {
-      floors[key] = {
-        at,
-        sends: Math.min(sends, LIMITS.floorResends),
-        // The setpoints the floor replaced (none: unknown, never re-sent).
-        from: (Array.isArray(from) ? from : [])
-          .filter((v) => Number.isFinite(v) && v >= 0 && v <= 40)
-          .slice(0, 4),
-      };
-    }
-  }
   const sourceTimes = {};
   for (const [key, time] of Object.entries(own(raw, 'sourceTimes') ?? {}).slice(0, 256)) {
     if (KEY.test(key) && Number.isFinite(time) && time > 0 && time <= now + TIMINGS.staleAfter) {
@@ -223,7 +197,6 @@ export function normalizeMemory(raw, now) {
         : null,
     pausedUntil: until(own(raw, 'pausedUntil'), TIMINGS.pauseMax),
     tunePauses,
-    floors,
     sourceTimes,
   };
 }
@@ -233,6 +206,5 @@ export const serializeMemory = (m) => ({
   refused: m.refused,
   pausedUntil: m.pausedUntil,
   tunePauses: m.tunePauses,
-  floors: m.floors,
   sourceTimes: m.sourceTimes,
 });

@@ -91,8 +91,6 @@ export const LIMITS = {
   tokenMax: 512,
   /** /data: the state file is read up to this size. */
   stateBytes: 64 * 1024,
-  /** Re-sends of a floor setpoint a read finds contradicted. */
-  floorResends: 3,
 };
 
 export const SECOND = 1_000;
@@ -145,8 +143,4 @@ export const TIMINGS = {
   guard: 90 * SECOND,
   /** The floor (protective): a second try within this budget when the first did not leave. */
   floorBudget: 250,
-  /** A floor kept in /data is re-sent for 24 h at most. */
-  floorKeep: 24 * HOUR,
-  /** A kept floor is decided (fresh read, maybe re-sent) at least this long after its last send. */
-  floorSettle: MINUTE,
 };

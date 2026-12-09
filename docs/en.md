@@ -46,50 +46,43 @@ room from Gladys:
   sent within 2.7 s or refused unsent, then read back: success only when
   Ngenic shows the value asked (the answer comes within about 3.3 s). Otherwise
   the answer says "not yet applied" or "sent, without confirmation" and Ngenic
-  is read again 5 and 20 s later, unless a rate-limit pause holds the reads
-  (then at the end of the pause); such a setpoint is never sent again on its
-  own (the frost floor below excepted);
+  is read again 5 and 20 s later. When Ngenic answered a 429 or a 5xx (a
+  pause), or stopped answering, those two reads are skipped and the first
+  read after the pause (or the next regular read) tells; the answer says
+  which. A setpoint, the frost floor included, is **never sent again on its
+  own**;
+- a write answered 401 or 404 (the refusals Ngenic documents) is "refused:
+  not applied"; any other answer (400, 429, 5xx, a status the documentation
+  does not list), a silence or a dropped connection is "sent, without
+  confirmation": it may have been applied;
 - only `targetTemperature` is sent: the room that drives the heating
   (`activeControl`, chosen in the Ngenic app) is never changed;
-- one command at a time per room (rooms in parallel);
+- one command at a time per room, the frost floor included (rooms in
+  parallel); a second one meanwhile is refused, nothing sent;
 - Ngenic takes hours to reach a new setpoint (water heating is slow).
 
 **Exactly 12 °C is the frost floor** and is protective: a click sends it even
 with the box unticked, during a rate-limit pause, while `/data` is slow or
 unreadable and without reading the room first. Only `{"targetTemperature": 12}`
-is sent. When Ngenic does not confirm it, it is kept in `/data` with the
-setpoint(s) it replaced (the one last read, and that of a command of the room
-still under way), and the following reads decide: each one reads **that room
-again for it** (a dedicated GET, never the values kept in memory); the room is
-also read 5 s and 20 s after the click. If the room shows 12 °C, done. Nothing
-else is decided sooner than 1 min after its last send. If it still
-shows a setpoint it replaced, the floor is sent again (3 times at most, for
-24 h at most, restarts included). Any other value read (changed in the Ngenic
-app meanwhile) is not overwritten: the floor is dropped (only a change made in
-the instant between that read and the re-send could be). If the setpoint it
-replaced is unknown (no read yet, or the room already showed 12 °C), it is
-**never sent again on its own**. After a restart or a new token, a kept floor
-is never sent blind: the room is read first, with the same rules.
+is sent, **once**, when it is asked; then the room is read back: success only
+when Ngenic shows 12 °C, otherwise "not yet applied" or "sent, without
+confirmation", as for any setpoint. It is never kept in `/data` and never sent
+again by a read, a restart or a new token: if Ngenic does not confirm it, check
+the room in the Ngenic app or click again. (An earlier build of this version
+kept it and re-sent it; every re-send could, in some timing, overwrite a
+setpoint chosen since, so it was removed. A floor such a build left in `/data`
+is ignored.)
 
-Ngenic does not date a change. A floor applied whose answer was lost looks
-like a floor not applied as long as no read shows 12 °C: if, in that time,
-the setpoint it replaced is set again in the Ngenic app (back to 18 °C after
-a floor over 18 °C, for example), that value can be taken for the floor not
-applied, and the floor sent again over it. The reads at 5 s and 20 s shorten
-that window to the first seconds after the click; past them, a setpoint put
-back in the app is not overwritten.
-The floor is refused, nothing sent: without a token in the configuration, with
-the token Ngenic refused, when Ngenic answers 401 or 404 to it (the room is
-gone), or when the room is no longer on the account. A command of the same room
-that had not left yet when the floor was asked is dropped. One asked after it
-that leaves cancels its re-sends for good (until a new floor), even without an
-answer, on a dropped connection or a 5xx: the floor is sent again only if
-that command surely did not apply (Ngenic answered a 3xx, a 4xx or a 429, or it
-never left). One asked before it never cancels them.
-Ngenic heats according to the room chosen as `activeControl` in its app: a
-floor confirmed on another room may change nothing to the heating. If not seen
-applied after 3 re-sends (or its replaced setpoint unknown), the status says
-so.
+The floor takes the room's place like any command: a command of the same
+room that had not left yet when the floor was asked is dropped (nothing sent)
+and the floor goes at once; one already sent is waited for (its read-back is
+skipped), within 2.7 s of the click; past that, the floor is refused, nothing
+sent ("a command of this room is still running": click again). A command asked
+while the floor is under way is refused, nothing sent. The floor is also
+refused, nothing sent: without a token in the configuration, or with the token
+Ngenic refused; when Ngenic answers 401 or 404 to it, it is "refused: not
+applied". Ngenic heats according to the room chosen as `activeControl` in its
+app: a floor confirmed on another room may change nothing to the heating.
 
 ## Failures
 
@@ -100,7 +93,7 @@ so.
   to every hour.
 - **Rate limit** (HTTP 429, or `X-RateLimit-Remaining` at 0): a pause of 1 min
   to 6 h following Ngenic's `Retry-After` / reset time, kept across restarts;
-  only the frost floor goes through. A 5xx pauses only the Tune system that
+  only a frost floor click goes through. A 5xx pauses only the Tune system that
   failed; a 5xx of the list of Tune systems pauses the account (status
   "Ngenic is failing").
 - `/data` unreadable, or not answering within 3 s: nothing is read, the file

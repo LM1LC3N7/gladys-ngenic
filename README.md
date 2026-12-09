@@ -9,8 +9,9 @@ terms).
 - One device per room: temperature, humidity, setpoint, battery.
 - One device per Tune system: outdoor temperature, status.
 - Setpoint changes off by default, bounded to 12 °C and a ceiling (22 °C by
-  default, 25 °C at most), read back to confirm; exactly 12 °C (frost floor)
-  is protective, allowed even with the option off.
+  default, 25 °C at most), read back to confirm, one command at a time per
+  room, never sent again on its own; exactly 12 °C (frost floor) is
+  protective, allowed even with the option off, sent once.
 
 Unofficial, not affiliated with Ngenic Energi AB. Ngenic and Ngenic Tune are
 trademarks of Ngenic Energi AB; no logo is used (no brand permission is

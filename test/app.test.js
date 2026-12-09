@@ -435,7 +435,8 @@ test('/data unreadable: no read, retried every 10 s, never overwritten; then the
   await advance(25 * SECOND, SECOND);
   assert.ok(store.loads >= loads + 2);
   assert.equal(store.saves, 0);
-  // The floor still leaves, /data is not overwritten.
+  // The floor still leaves; its 503 pauses the Tune (a save asked): /data is not overwritten.
+  ngenic.fail('PUT', { status: 503 });
   const floor = start(roomDevice(LIVING), 'target-temperature', 12);
   await advance(5 * SECOND, 50);
   assert.ok(floor.value);
@@ -443,7 +444,8 @@ test('/data unreadable: no read, retried every 10 s, never overwritten; then the
   assert.equal(store.saves, 0);
   store.unreadable = undefined;
   await advance(10 * SECOND, SECOND);
-  await advance(2 * SECOND, 50);
+  // The Tune pause (5 min, the interval) ends, then the reads give the rooms.
+  await advance(6 * MINUTE, SECOND);
   assert.equal(gladys.fake.connectionStatus.connected, true);
 });
 
@@ -535,13 +537,31 @@ test('a 429 on the write: it may have left; the pause holds; 401 is a clear refu
   const { command, advance } = await setup(t, { config: SETPOINTS, ngenic });
   ngenic.fail('PUT', { status: 429, headers: { 'retry-after': '120' } });
   const ack = await command(roomDevice(LIVING), 'target-temperature', 20);
-  assert.match(error(ack), /sans confirmation/);
+  // m10: it may have left (the documentation does not say "not processed"); the pause holds the reads.
+  assert.match(error(ack), /sans confirmation \(HTTP 429\)/);
+  assert.match(error(ack), /la première lecture après la pause/);
+  assert.doesNotMatch(error(ack), /5 et 20 s/);
   const paused = await command(roomDevice(BEDROOM), 'target-temperature', 20, { wait: 500 });
   assert.match(error(paused), /ralentir/);
   await advance(3 * MINUTE, SECOND);
   ngenic.fail('PUT', { status: 401 });
   const refused = await command(roomDevice(BEDROOM), 'target-temperature', 20);
   assert.match(error(refused), /refusé la consigne/);
+});
+
+test('a 400 on the write: "sent, without confirmation", the reads at 5 and 20 s tell (m10)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { command, advance } = await setup(t, { config: SETPOINTS, ngenic });
+  ngenic.fail('PUT', { status: 400 });
+  const ack = await command(roomDevice(LIVING), 'target-temperature', 20, { wait: SECOND });
+  assert.match(error(ack), /sans confirmation \(HTTP 400\)/);
+  assert.match(error(ack), /5 et 20 s plus tard/);
+  const reads = () => ngenic.count(`GET /tunes/${TUNE}/rooms`);
+  const before = reads();
+  await advance(6 * SECOND, 100);
+  assert.ok(reads() > before, 'read 5 s later');
+  await advance(2 * MINUTE, SECOND);
+  assert.equal(puts(ngenic).length, 1);
 });
 
 test('one command at a time per room; a scene sets five slow rooms', async (t) => {
@@ -593,22 +613,7 @@ test('the floor leaves with the option off, during a pause, with /data failing; 
   assert.equal(forRoom[0].method, 'PUT');
 });
 
-test('a floor not applied is re-sent by the reads, 3 times at most', async (t) => {
-  const ngenic = fakeNgenic();
-  ngenic.applyDelay = null;
-  const store = memoryStore();
-  const logs = [];
-  const { command, advance, gladys } = await setup(t, { ngenic, store, logs });
-  const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
-  assert.match(error(ack), /la renvoient \(3 fois au plus\)/);
-  assert.ok(store.data.floors[`${TUNE}_${LIVING}`]);
-  await advance(30 * MINUTE, 10 * SECOND);
-  assert.equal(puts(ngenic).length, 4, 'the first send, then 3 re-sends');
-  assert.equal(store.data.floors[`${TUNE}_${LIVING}`], undefined);
-  assert.match(message(gladys).en, /not seen applied \(after 3 re-sends/);
-});
-
-test('a command that has not left yet is dropped by a floor; one accepted later cancels its re-sends', async (t) => {
+test('a command that has not left yet is dropped by a floor, which then takes the room', async (t) => {
   const ngenic = fakeNgenic();
   ngenic.connectDelay = 300;
   const store = memoryStore();
@@ -623,8 +628,7 @@ test('a command that has not left yet is dropped by a floor; one accepted later 
     puts(ngenic).map((r) => r.body.targetTemperature),
     [12],
   );
-  // The floor applied; a newer setpoint accepted: no re-send of the floor.
-  ngenic.applyDelay = 0;
+  // A newer setpoint after the floor (and its 2 s of spacing) is sent as usual.
   const newer = start(roomDevice(LIVING), 'target-temperature', 20);
   await advance(6 * SECOND, 50);
   assert.equal(ok(newer.value), true, error(newer.value));
@@ -635,103 +639,7 @@ test('a command that has not left yet is dropped by a floor; one accepted later 
   );
 });
 
-test('a floor kept in /data is sent again at start only after a fresh read of the room', async (t) => {
-  const key = `${TUNE}_${LIVING}`;
-  const store = memoryStore({ floors: { [key]: { at: NOW - MINUTE, sends: 0, from: [21.5] } } });
-  const ngenic = fakeNgenic();
-  await setup(t, { ngenic, store, create: false });
-  const forRoom = ngenic.requests.filter((r) => r.path.endsWith(`/rooms/${LIVING}`));
-  assert.deepEqual(
-    forRoom.map((r) => r.method),
-    ['GET', 'PUT'],
-  );
-  assert.deepEqual(forRoom[1].body, { targetTemperature: 12 });
-  assert.ok(ngenic.requests.indexOf(forRoom[0]) < ngenic.requests.indexOf(forRoom[1]));
-  // Seen applied by the next decision: it leaves /data.
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 12);
-});
-
-test('a floor kept in /data is never sent at start over a setpoint changed in the app (I2)', async (t) => {
-  const key = `${TUNE}_${LIVING}`;
-  // Kept 23 h ago over 18 °C; the Ngenic app set 21.5 °C while Gladys was off.
-  const store = memoryStore({
-    floors: { [key]: { at: NOW - 23 * HOUR, sends: 0, from: [18] } },
-  });
-  const ngenic = fakeNgenic();
-  const logs = [];
-  const { advance } = await setup(t, { ngenic, store, create: false, logs });
-  await advance(10 * MINUTE, 10 * SECOND);
-  assert.equal(puts(ngenic).length, 0);
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 21.5);
-  assert.equal(store.data.floors[key], undefined);
-  assert.ok(logs.some((l) => /another setpoint set since/.test(l)));
-});
-
-test('the re-sends of a kept floor are counted across restarts: 3 at most (I7)', async (t) => {
-  const key = `${TUNE}_${LIVING}`;
-  const store = memoryStore({ floors: { [key]: { at: NOW - MINUTE, sends: 2, from: [21.5] } } });
-  const ngenic = fakeNgenic();
-  ngenic.applyDelay = null;
-  const { app, advance, gladys } = await setup(t, { ngenic, store, create: false });
-  assert.equal(puts(ngenic).length, 1);
-  assert.equal(store.data.floors[key].sends, 3);
-  // A restart: the room read again, no fourth send; given up, said in the status.
-  await bounded(app.stop(), 'stop()');
-  const again = new NgenicApp({
-    gladys,
-    logger: recorder([]),
-    request: ngenic.request,
-    store,
-    monotonic: () => Date.now(),
-    now: () => Date.now(),
-  });
-  t.after(() => bounded(again.stop(), 'stop()'));
-  const started = again.start(CONFIG);
-  await advance(5 * SECOND, 50);
-  await started;
-  await advance(MINUTE, SECOND);
-  assert.equal(puts(ngenic).length, 1);
-  assert.equal(store.data.floors[key], undefined);
-  assert.match(message(gladys).en, /not seen applied \(after 3 re-sends/);
-});
-
-test('a floor date in the future in /data is invalid', async (t) => {
-  const key = `${TUNE}_${LIVING}`;
-  const store = memoryStore({ floors: { [key]: { at: NOW + HOUR, sends: 0, from: 21.5 } } });
-  const ngenic = fakeNgenic();
-  await setup(t, { ngenic, store, create: false });
-  assert.equal(puts(ngenic).length, 0);
-});
-
-test('a floor is not re-sent over a setpoint changed in the Ngenic app since', async (t) => {
-  const ngenic = fakeNgenic();
-  ngenic.applyDelay = null;
-  const store = memoryStore();
-  const { command, advance } = await setup(t, { ngenic, store });
-  await command(roomDevice(LIVING), 'target-temperature', 12);
-  assert.equal(puts(ngenic).length, 1);
-  ngenic.room(TUNE, LIVING).targetTemperature = 23;
-  await advance(30 * MINUTE, 10 * SECOND);
-  assert.equal(puts(ngenic).length, 1);
-  assert.equal(store.data.floors[`${TUNE}_${LIVING}`], undefined);
-});
-
-test('a setpoint accepted after an unapplied floor cancels its re-sends', async (t) => {
-  const key = `${TUNE}_${LIVING}`;
-  const store = memoryStore({ floors: { [key]: { at: NOW - MINUTE, sends: 0, from: [21.5] } } });
-  const ngenic = fakeNgenic();
-  ngenic.applyDelay = null;
-  const { command, advance } = await setup(t, { config: SETPOINTS, ngenic, store });
-  ngenic.applyDelay = 0;
-  const ack = await command(roomDevice(LIVING), 'target-temperature', 21);
-  assert.equal(ok(ack), true, error(ack));
-  await advance(30 * MINUTE, 10 * SECOND);
-  const sent = puts(ngenic).map((r) => r.body.targetTemperature);
-  assert.equal(sent.at(-1), 21, sent.join(' '));
-  assert.equal(store.data.floors[key], undefined);
-});
-
-// --- Review r1: the floor's re-sends ---------------------------------------------------------
+// --- The floor: one send, the room's place (review r3, I10) ---------------------------------
 
 /** Moves the clock until `predicate()` holds (bounded). */
 async function until(advance, predicate, max = 10 * MINUTE, step = 100) {
@@ -743,70 +651,6 @@ async function until(advance, predicate, max = 10 * MINUTE, step = 100) {
 
 const livingPuts = (ngenic) => puts(ngenic).filter((r) => r.path.endsWith(`/rooms/${LIVING}`));
 
-test('a floor whose replaced setpoint is unknown (room already at 12 °C) is never re-sent (I1)', async (t) => {
-  const ngenic = fakeNgenic();
-  ngenic.room(TUNE, LIVING).targetTemperature = 12;
-  const store = memoryStore();
-  const { command, advance, gladys } = await setup(t, { ngenic, store });
-  ngenic.fail('PUT', { hang: true });
-  const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
-  assert.match(error(ack), /jamais renvoyée seule/);
-  // The Ngenic app sets 21 °C: never overwritten.
-  ngenic.room(TUNE, LIVING).targetTemperature = 21;
-  await advance(30 * MINUTE, 10 * SECOND);
-  assert.equal(livingPuts(ngenic).length, 1);
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 21);
-  assert.equal(store.data.floors[`${TUNE}_${LIVING}`], undefined);
-  // Not seen applied, never re-sent: the status says so.
-  assert.match(message(gladys).en, /not seen applied/);
-});
-
-test('a floor is decided on a read of its room made for it, never on a stale poll (I1)', async (t) => {
-  const ngenic = fakeNgenic();
-  ngenic.room(TUNE, LIVING).targetTemperature = 18;
-  const { command, start, advance } = await setup(t, { config: SETPOINTS, ngenic });
-  ngenic.fail('PUT', { drop: true });
-  const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
-  assert.match(error(ack), /la renvoient/);
-  // The Ngenic app sets 21 °C; the next poll's GET /rooms is slow and a
-  // command of the bedroom writes meanwhile: the poll keeps its old map (18).
-  ngenic.room(TUNE, LIVING).targetTemperature = 21;
-  const roomsPath = `/tunes/${TUNE}/rooms`;
-  const before = ngenic.requests.filter((r) => r.path === roomsPath).length;
-  ngenic.fail(`GET ${roomsPath}`, { delay: 1500 });
-  await until(advance, () => ngenic.requests.filter((r) => r.path === roomsPath).length > before);
-  const bedroom = start(roomDevice(BEDROOM), 'target-temperature', 20);
-  await advance(5 * SECOND, 50);
-  assert.equal(ok(bedroom.value), true, error(bedroom.value));
-  await advance(20 * MINUTE, 10 * SECOND);
-  assert.equal(livingPuts(ngenic).length, 1, 'the floor was not sent over 21 °C');
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 21);
-});
-
-test('an older setpoint accepted after the floor never cancels it (I3)', async (t) => {
-  const ngenic = fakeNgenic();
-  const store = memoryStore();
-  const { start, advance } = await setup(t, { config: SETPOINTS, ngenic, store });
-  ngenic.fail('PUT', { delay: 1500 });
-  ngenic.fail('PUT', { drop: true });
-  const older = start(roomDevice(LIVING), 'target-temperature', 20);
-  await until(advance, () => puts(ngenic).length === 1, 2 * SECOND, 50);
-  await advance(400, 50);
-  const floor = start(roomDevice(LIVING), 'target-temperature', 12);
-  await advance(5 * SECOND, 50);
-  assert.equal(ok(older.value), true, error(older.value));
-  assert.match(error(floor.value), /la renvoient/);
-  // The 20 °C landed after the floor: the floor is still kept, and sent again.
-  assert.ok(store.data.floors[`${TUNE}_${LIVING}`]);
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 20);
-  await advance(6 * MINUTE, 10 * SECOND);
-  assert.deepEqual(
-    livingPuts(ngenic).map((r) => r.body.targetTemperature),
-    [20, 12, 12],
-  );
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 12);
-});
-
 test('the floor with the refused token: refused clearly, nothing sent nor kept (m1)', async (t) => {
   const ngenic = fakeNgenic({ token: OTHER_TOKEN });
   const store = memoryStore();
@@ -814,7 +658,7 @@ test('the floor with the refused token: refused clearly, nothing sent nor kept (
   const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
   assert.match(error(ack), /a refusé ce jeton/);
   assert.equal(puts(ngenic).length, 0);
-  assert.deepEqual(store.data.floors, {});
+  assert.equal(Object.hasOwn(store.data, 'floors'), false);
   await advance(HOUR, MINUTE);
   assert.equal(puts(ngenic).length, 0);
 });
@@ -824,7 +668,124 @@ test('a 401 on the floor PUT is a refusal, not "kept" (I7)', async (t) => {
   const { command } = await setup(t, { ngenic });
   ngenic.fail('PUT', { status: 401 });
   const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
-  assert.match(error(ack), /refusé la consigne \(HTTP 401\/404\)/);
+  assert.match(error(ack), /refusé la consigne \(HTTP 401\)/);
+});
+
+test('a floor not applied is never sent again: not by the reads, a restart nor a new token', async (t) => {
+  const ngenic = fakeNgenic();
+  ngenic.applyDelay = null;
+  ngenic.tokens.add(OTHER_TOKEN);
+  const store = memoryStore();
+  const { command, advance, gladys } = await setup(t, { ngenic, store });
+  const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
+  assert.match(error(ack), /pas encore appliquée/);
+  await advance(30 * MINUTE, 10 * SECOND);
+  const saved = gladys.fake.configUpdated({ token: OTHER_TOKEN });
+  await advance(30 * MINUTE, 10 * SECOND);
+  await saved;
+  assert.equal(livingPuts(ngenic).length, 1);
+  assert.equal(Object.hasOwn(store.data, 'floors'), false);
+});
+
+for (const [name, failure, text] of [
+  ['without answer', { hang: true }, /sans confirmation/],
+  ['on a dropped connection', { drop: true }, /sans confirmation/],
+  ['answered 429', { status: 429, headers: { 'retry-after': '60' } }, /après la pause/],
+  ['answered 503', { status: 503 }, /après la pause/],
+]) {
+  test(`a floor ${name}: "sent, without confirmation", never sent again`, async (t) => {
+    const ngenic = fakeNgenic();
+    ngenic.room(TUNE, LIVING).targetTemperature = 18;
+    const { command, advance } = await setup(t, { ngenic });
+    ngenic.fail('PUT', failure);
+    const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
+    assert.match(error(ack), text);
+    assert.match(error(ack), /Jamais renvoyée seule/);
+    await advance(30 * MINUTE, 10 * SECOND);
+    assert.equal(livingPuts(ngenic).length, 1);
+    assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 18);
+  });
+}
+
+test('an old /data holding a kept floor: ignored, never sent, never written back', async (t) => {
+  const key = `${TUNE}_${LIVING}`;
+  const store = memoryStore({
+    pausedUntil: 0,
+    floors: { [key]: { at: NOW - MINUTE, sends: 0, from: [21.5] } },
+  });
+  const ngenic = fakeNgenic();
+  const { advance, app } = await setup(t, { ngenic, store });
+  await advance(30 * MINUTE, 10 * SECOND);
+  assert.equal(puts(ngenic).length, 0);
+  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 21.5);
+  await app.saveMemory();
+  assert.equal(Object.hasOwn(store.data, 'floors'), false);
+});
+
+test('the floor waits for the setpoint in flight, then leaves: the room ends at 12 °C (I10)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { start, advance } = await setup(t, { config: SETPOINTS, ngenic });
+  // The PUT of 21 °C is slow (1.5 s): the floor arrives while it is out.
+  ngenic.fail('PUT', { delay: 1500 });
+  const newer = start(roomDevice(LIVING), 'target-temperature', 21);
+  await advance(500, 50);
+  assert.equal(livingPuts(ngenic).length, 1, '21 °C left');
+  const floor = start(roomDevice(LIVING), 'target-temperature', 12);
+  await advance(6 * SECOND, 50);
+  assert.equal(ok(floor.value), true, error(floor.value));
+  // The setpoint goes without its read-back: the floor asked meanwhile goes first.
+  assert.match(error(newer.value), /sans confirmation \(frost floor asked meanwhile\)/);
+  assert.deepEqual(
+    livingPuts(ngenic).map((r) => r.body.targetTemperature),
+    [21, 12],
+  );
+  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 12);
+  await advance(30 * MINUTE, 10 * SECOND);
+  assert.equal(livingPuts(ngenic).length, 2);
+});
+
+test('a setpoint asked while the floor is out: "a command is running", nothing sent (I10)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { start, advance } = await setup(t, { config: SETPOINTS, ngenic });
+  // The floor's PUT is slow (1.5 s): Ngenic applies it at its answer.
+  ngenic.fail('PUT', { delay: 1500 });
+  const floor = start(roomDevice(LIVING), 'target-temperature', 12);
+  await advance(300, 50);
+  const newer = start(roomDevice(LIVING), 'target-temperature', 21);
+  await advance(6 * SECOND, 50);
+  assert.match(error(newer.value), /en cours/);
+  assert.equal(ok(floor.value), true, error(floor.value));
+  assert.deepEqual(
+    livingPuts(ngenic).map((r) => r.body.targetTemperature),
+    [12],
+  );
+  // Asked again after the floor: sent, and never overwritten by it.
+  const again = start(roomDevice(LIVING), 'target-temperature', 21);
+  await advance(6 * SECOND, 50);
+  assert.equal(ok(again.value), true, error(again.value));
+  await advance(30 * MINUTE, 10 * SECOND);
+  assert.deepEqual(
+    livingPuts(ngenic).map((r) => r.body.targetTemperature),
+    [12, 21],
+  );
+  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 21);
+});
+
+test('a floor that cannot take the room within 2.7 s: refused, nothing sent, never later (I10)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { start, advance } = await setup(t, { config: SETPOINTS, ngenic });
+  ngenic.fail('PUT', { hang: true });
+  const newer = start(roomDevice(LIVING), 'target-temperature', 21);
+  await advance(300, 50);
+  const floor = start(roomDevice(LIVING), 'target-temperature', 12);
+  await advance(6 * SECOND, 50);
+  assert.match(error(floor.value), /une commande de cette pièce est en cours/);
+  assert.match(error(newer.value), /sans confirmation/);
+  await advance(30 * MINUTE, 10 * SECOND);
+  assert.deepEqual(
+    livingPuts(ngenic).map((r) => r.body.targetTemperature),
+    [21],
+  );
 });
 
 // --- Review r1: /data slow or frozen, stop(), tokens ------------------------------------------
@@ -1058,23 +1019,6 @@ test('the ack of a write without answer comes within 3.5 s (m5)', async (t) => {
   assert.match(error(ack.value), /sans confirmation/);
 });
 
-test('a kept floor is never re-sent by a read less than 1 min after its send', async (t) => {
-  const ngenic = fakeNgenic();
-  ngenic.applyDelay = null;
-  const { command, advance } = await setup(t, { config: SETPOINTS, ngenic });
-  const floor = await command(roomDevice(LIVING), 'target-temperature', 12, { wait: 500 });
-  assert.match(error(floor), /la renvoient/);
-  // A bedroom command: its follow-up reads (5 s, 20 s) decide nothing for the floor.
-  ngenic.applyDelay = 0;
-  await command(roomDevice(BEDROOM), 'target-temperature', 20);
-  ngenic.applyDelay = null;
-  await advance(30 * SECOND, SECOND);
-  assert.equal(livingPuts(ngenic).length, 1);
-  // The poll, 5 min after the last read: sent again.
-  await advance(7 * MINUTE, SECOND);
-  assert.equal(livingPuts(ngenic).length, 2);
-});
-
 test('the floor without a token: refused clearly, nothing kept to send blind later', async (t) => {
   const store = memoryStore();
   const { command, ngenic, gladys, advance } = await setup(t, { config: {}, store, create: false });
@@ -1086,145 +1030,7 @@ test('the floor without a token: refused clearly, nothing kept to send blind lat
   assert.equal(puts(ngenic).length, 0);
 });
 
-test('a newer setpoint accepted cancels the floor even if the room returns to the value it replaced', async (t) => {
-  const key = `${TUNE}_${LIVING}`;
-  const store = memoryStore({ floors: { [key]: { at: NOW - MINUTE, sends: 0, from: [21.5] } } });
-  const ngenic = fakeNgenic();
-  ngenic.applyDelay = null;
-  const { command, advance } = await setup(t, { config: SETPOINTS, ngenic, store });
-  ngenic.applyDelay = 0;
-  assert.equal(ok(await command(roomDevice(LIVING), 'target-temperature', 20)), true);
-  // The user sets 21.5 °C again (a value the floor replaced): never overwritten by a re-send.
-  assert.equal(ok(await command(roomDevice(LIVING), 'target-temperature', 21.5)), true);
-  await advance(15 * MINUTE, 10 * SECOND);
-  const sent = livingPuts(ngenic).map((r) => r.body.targetTemperature);
-  assert.deepEqual(sent.slice(-2), [20, 21.5], sent.join(' '));
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 21.5);
-});
-
-// --- Review r2: a newer setpoint that left replaces the floor (I8), the guards of its re-sends (I9) ---
-
-const floorKept = async ({ command, ngenic, store }) => {
-  ngenic.fail('PUT', { drop: true });
-  const ack = await command(roomDevice(LIVING), 'target-temperature', 12, { wait: 2 * SECOND });
-  assert.match(error(ack), /la renvoient/);
-  assert.deepEqual(store.data.floors[`${TUNE}_${LIVING}`].from, [18]);
-};
-
-for (const [name, failure] of [
-  ['without answer', { hang: true }],
-  ['on a dropped connection', { drop: true }],
-  ['answered 503', { status: 503 }],
-]) {
-  test(`a setpoint asked after the floor that left, ${name}: the floor is never re-sent over it (I8)`, async (t) => {
-    const ngenic = fakeNgenic();
-    ngenic.room(TUNE, LIVING).targetTemperature = 18;
-    const store = memoryStore();
-    const { command, advance } = await setup(t, { config: SETPOINTS, ngenic, store });
-    await floorKept({ command, ngenic, store });
-    ngenic.fail('PUT', failure);
-    const ack = await command(roomDevice(LIVING), 'target-temperature', 21);
-    assert.equal(ok(ack), false);
-    assert.equal(store.data.floors[`${TUNE}_${LIVING}`], undefined);
-    // Ngenic still shows 18 (a value the floor replaced): the 21 °C asked last is never overwritten by 12.
-    await advance(30 * MINUTE, 10 * SECOND);
-    assert.deepEqual(
-      livingPuts(ngenic).map((r) => r.body.targetTemperature),
-      [12, 21],
-    );
-  });
-}
-
-for (const [name, failure] of [
-  ['a 429', { status: 429, headers: { 'retry-after': '60' } }],
-  ['a 400', { status: 400 }],
-  ['a 401', { status: 401 }],
-]) {
-  test(`a setpoint asked after the floor refused by ${name}: the floor keeps its re-sends (I8)`, async (t) => {
-    const ngenic = fakeNgenic();
-    ngenic.room(TUNE, LIVING).targetTemperature = 18;
-    const store = memoryStore();
-    const { command, advance } = await setup(t, { config: SETPOINTS, ngenic, store });
-    await floorKept({ command, ngenic, store });
-    ngenic.fail('PUT', failure);
-    const ack = await command(roomDevice(LIVING), 'target-temperature', 21);
-    assert.equal(ok(ack), false);
-    assert.ok(store.data.floors[`${TUNE}_${LIVING}`]);
-    await advance(30 * MINUTE, 10 * SECOND);
-    assert.deepEqual(
-      livingPuts(ngenic)
-        .map((r) => r.body.targetTemperature)
-        .slice(0, 3),
-      [12, 21, 12],
-    );
-    assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 12);
-  });
-}
-
-/** A floor kept (not applied, from [18]), 1 min later; then the poll's read made for it, slowed by `delay`. */
-async function slowFloorRead(t, delay) {
-  const ngenic = fakeNgenic();
-  ngenic.room(TUNE, LIVING).targetTemperature = 18;
-  const store = memoryStore();
-  const ctx = await setup(t, { config: SETPOINTS, ngenic, store });
-  await floorKept({ ...ctx, ngenic, store });
-  await ctx.advance(MINUTE, SECOND);
-  const roomPath = `/tunes/${TUNE}/rooms/${LIVING}`;
-  const reads = () =>
-    ngenic.requests.filter((r) => r.method === 'GET' && r.path === roomPath).length;
-  const before = reads();
-  ngenic.fail(`GET ${roomPath}`, { delay });
-  await until(ctx.advance, () => reads() > before);
-  return { ...ctx, ngenic, store };
-}
-
-test('a setpoint about to leave during the read made for the floor: the floor waits (I9)', async (t) => {
-  const { start, advance, ngenic } = await slowFloorRead(t, 1500);
-  // Its PUT connects for 2 s: the floor's read ends while it is still on its way.
-  ngenic.fail('PUT', { connectDelay: 2000 });
-  const newer = start(roomDevice(LIVING), 'target-temperature', 21);
-  await advance(5 * SECOND, 50);
-  assert.equal(ok(newer.value), true, error(newer.value));
-  await advance(20 * MINUTE, 10 * SECOND);
-  assert.deepEqual(
-    livingPuts(ngenic).map((r) => r.body.targetTemperature),
-    [12, 21],
-  );
-});
-
-test('a setpoint accepted (not applied yet) during the read made for the floor: that read decides nothing (I9)', async (t) => {
-  const { start, advance, ngenic } = await slowFloorRead(t, 4000);
-  ngenic.applyDelay = null;
-  const newer = start(roomDevice(LIVING), 'target-temperature', 21);
-  await advance(6 * SECOND, 50);
-  assert.match(error(newer.value), /pas encore appliquée|not yet applied/i);
-  assert.deepEqual(
-    livingPuts(ngenic).map((r) => r.body.targetTemperature),
-    [12, 21],
-  );
-});
-
-test('an older setpoint sent without confirmation, landing after the floor: the floor is re-sent over it (I9)', async (t) => {
-  const ngenic = fakeNgenic();
-  ngenic.room(TUNE, LIVING).targetTemperature = 18;
-  const store = memoryStore();
-  const { command, advance } = await setup(t, { config: SETPOINTS, ngenic, store });
-  ngenic.fail('PUT', { hang: true });
-  const older = await command(roomDevice(LIVING), 'target-temperature', 20, { wait: 3500 });
-  assert.match(error(older), /sans confirmation/);
-  ngenic.fail('PUT', { drop: true });
-  const floor = await command(roomDevice(LIVING), 'target-temperature', 12, { wait: 500 });
-  assert.match(error(floor), /la renvoient/);
-  assert.deepEqual(store.data.floors[`${TUNE}_${LIVING}`].from.sort(), [18, 20]);
-  // The 20 °C lands late: the floor is still owed.
-  ngenic.room(TUNE, LIVING).targetTemperature = 20;
-  await advance(10 * MINUTE, 10 * SECOND);
-  assert.deepEqual(
-    livingPuts(ngenic).map((r) => r.body.targetTemperature),
-    [20, 12, 12],
-  );
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 12);
-});
+// --- Review r2 ----------------------------------------------------------------------------
 
 test('a new token never waits more than 3 s for a read of the old one (I9)', async (t) => {
   const ngenic = fakeNgenic();
@@ -1244,47 +1050,4 @@ test('a new token never waits more than 3 s for a read of the old one (I9)', asy
   );
   await advance(15 * SECOND, 100);
   await saved;
-});
-
-test('a floor applied whose answer was lost: seen at 12 °C by the early read (5 s), long before any re-send (m8)', async (t) => {
-  const ngenic = fakeNgenic();
-  ngenic.room(TUNE, LIVING).targetTemperature = 18;
-  const store = memoryStore();
-  const { command, advance } = await setup(t, { ngenic, store });
-  ngenic.fail('PUT', { drop: true });
-  ngenic.applyDelay = 0;
-  // The fake applies nothing on a dropped answer: Ngenic applied it.
-  const ack = await command(roomDevice(LIVING), 'target-temperature', 12, { wait: 500 });
-  assert.match(error(ack), /la renvoient/);
-  ngenic.room(TUNE, LIVING).targetTemperature = 12;
-  await advance(6 * SECOND, 100);
-  assert.equal(store.data.floors[`${TUNE}_${LIVING}`], undefined, 'seen applied at 5 s');
-  // The user sets 18 again in the Ngenic app 10 s later: never overwritten.
-  ngenic.room(TUNE, LIVING).targetTemperature = 18;
-  await advance(20 * MINUTE, 10 * SECOND);
-  assert.equal(livingPuts(ngenic).length, 1);
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 18);
-});
-
-test('a setpoint refused (429) after a newer floor confirmed never brings back the older floor (I8)', async (t) => {
-  const ngenic = fakeNgenic();
-  ngenic.room(TUNE, LIVING).targetTemperature = 18;
-  const store = memoryStore();
-  const { command, start, advance } = await setup(t, { config: SETPOINTS, ngenic, store });
-  await floorKept({ command, ngenic, store });
-  // 21 °C leaves (the older floor taken out); its answer, a 429, comes 1.5 s later.
-  ngenic.fail('PUT', { delay: 1500, status: 429, headers: { 'retry-after': '60' } });
-  const newer = start(roomDevice(LIVING), 'target-temperature', 21);
-  await until(advance, () => livingPuts(ngenic).length === 2, 2 * SECOND, 50);
-  // Meanwhile a new floor, applied and confirmed.
-  const floor = start(roomDevice(LIVING), 'target-temperature', 12);
-  await advance(2 * SECOND, 50);
-  assert.equal(ok(floor.value), true, error(floor.value));
-  assert.equal(ok(newer.value), false);
-  assert.equal(store.data.floors[`${TUNE}_${LIVING}`], undefined);
-  // At once (before any read of the room), the user sets 18 in the Ngenic app: no floor owed any more.
-  ngenic.room(TUNE, LIVING).targetTemperature = 18;
-  await advance(20 * MINUTE, 10 * SECOND);
-  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 18);
-  assert.equal(livingPuts(ngenic).length, 3);
 });

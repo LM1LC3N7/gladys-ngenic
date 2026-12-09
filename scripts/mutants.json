@@ -26,8 +26,8 @@
   {
     "name": "floor seq ignored",
     "file": "src/app.js",
-    "from": "?? 0) !== floors) {",
-    "to": "?? 0) !== floors && false) {"
+    "from": "if ((this.floorSeq.get(roomKey(target.tuneId, target.roomId)) ?? 0) !== floors) {",
+    "to": "if (false) {"
   },
   {
     "name": "bounds off",
@@ -108,18 +108,6 @@
     "to": ""
   },
   {
-    "name": "floor resends unbounded",
-    "file": "src/app.js",
-    "from": "    if (floor.sends >= LIMITS.floorResends) {",
-    "to": "    if (false) {"
-  },
-  {
-    "name": "floor overwrites a later app change",
-    "file": "src/app.js",
-    "from": "if (!floor.from.some((value) => tenthsOf(value) === shown)) {",
-    "to": "if (false) {"
-  },
-  {
     "name": "token refusal on any 401",
     "file": "src/ngenic/client.js",
     "from": "      throw new NgenicError(CODES.HTTP, {\n        status: answer.status,",
@@ -130,12 +118,6 @@
     "file": "src/ngenic/client.js",
     "from": "  return Math.max(0, at - (serverNow ?? localNow));",
     "to": "  return Math.max(0, at - localNow);"
-  },
-  {
-    "name": "future floor accepted",
-    "file": "src/store.js",
-    "from": "      at <= now &&",
-    "to": ""
   },
   {
     "name": "pause unbounded on load",
@@ -168,36 +150,6 @@
     "to": "if (false) {"
   },
   {
-    "name": "a refused setpoint brings back a floor older than a newer one",
-    "file": "src/app.js",
-    "from": "if (!this.memory.floors[key] && (this.floorSeq.get(key) ?? 0) === floors) {",
-    "to": "if (!this.memory.floors[key]) {"
-  },
-  {
-    "name": "floor from ignores the command in flight",
-    "file": "src/app.js",
-    "from": "      values.add(flying.tenths);\n",
-    "to": ""
-  },
-  {
-    "name": "floor re-sent on a value it did not replace",
-    "file": "src/app.js",
-    "from": "    if (floor.from.length === 0) {",
-    "to": "    if (false) {"
-  },
-  {
-    "name": "floor re-sent right after its send",
-    "file": "src/app.js",
-    "from": "if (this.mono() - (this.floorSentAt.get(key) ?? -Infinity) < TIMINGS.floorSettle) {",
-    "to": "if (false) {"
-  },
-  {
-    "name": "floor re-sends uncounted",
-    "file": "src/app.js",
-    "from": "    floor.sends += 1;\n    void this.saveMemory();\n    this.logger.info",
-    "to": "    void this.saveMemory();\n    this.logger.info"
-  },
-  {
     "name": "floor with the refused token",
     "file": "src/app.js",
     "from": "if (!account || this.isRefused(this.config.token)) {",
@@ -206,14 +158,14 @@
   {
     "name": "floor 401 uncertain",
     "file": "src/app.js",
-    "from": "return err.code === CODES.HTTP && err.status === 401 ? 'refused' : 'uncertain';",
-    "to": "return 'uncertain';"
+    "from": "const refused = err.code === CODES.HTTP && (err.status === 401 || err.status === 404);",
+    "to": "const refused = false;"
   },
   {
     "name": "beforeSend emptied",
     "file": "src/app.js",
-    "from": "            this.checkBeforeSend(generation, account, target, tenths, floors);\n            replaced = this.leaveFloor(key);",
-    "to": "            replaced = this.leaveFloor(key);"
+    "from": "beforeSend: () => this.checkBeforeSend(generation, account, target, tenths, floors),",
+    "to": "beforeSend: () => {},"
   },
   {
     "name": "5xx never pauses a Tune",
@@ -300,69 +252,51 @@
     "to": "    if (false) {\n      // A 429 met"
   },
   {
-    "name": "I8 a setpoint that left keeps the floor",
-    "file": "src/app.js",
-    "from": "            replaced = this.leaveFloor(key);\n",
-    "to": ""
-  },
-  {
-    "name": "I8 floor never kept again after a sure refusal",
-    "file": "src/app.js",
-    "from": "        this.keepFloor(key, replaced, floors);\n",
-    "to": ""
-  },
-  {
-    "name": "I8 a 5xx counted as not left",
-    "file": "src/app.js",
-    "from": "err.status >= 300 && err.status <= 499",
-    "to": "err.status >= 300"
-  },
-  {
-    "name": "I8 a 429 counted as left",
-    "file": "src/app.js",
-    "from": "err.status >= 300 && err.status <= 499",
-    "to": "err.status >= 300 && err.status <= 428"
-  },
-  {
-    "name": "I9 newer command in flight ignored",
-    "file": "src/app.js",
-    "from": "if (flying && flying.floors === seq) {",
-    "to": "if (false) {"
-  },
-  {
-    "name": "I9 superseded floor still decided",
-    "file": "src/app.js",
-    "from": "      this.memory.floors[key] !== floor ||",
-    "to": "      false ||"
-  },
-  {
-    "name": "I9 from without the guard value",
-    "file": "src/app.js",
-    "from": "    if (this.guardActive(key)) {\n      values.add(this.guards.get(key).expected);\n    }\n",
-    "to": ""
-  },
-  {
     "name": "I9 start waits the old read unbounded",
     "file": "src/app.js",
     "from": "await this.within(previous.running, TIMINGS.storeBound);",
     "to": "await previous.running;"
   },
   {
-    "name": "m8 no early reads of the floor",
-    "file": "src/app.js",
-    "from": "    this.floorFollowUps(account, key);\n",
-    "to": ""
-  },
-  {
-    "name": "m8 early read re-sends",
-    "file": "src/app.js",
-    "from": "    // Sent less than 1 min ago: Ngenic may not show it yet; nothing else decided.\n    if (this.mono() - (this.floorSentAt.get(key) ?? -Infinity) < TIMINGS.floorSettle) {",
-    "to": "    if (false) {"
-  },
-  {
     "name": "m9 loads piled on a frozen /data",
     "file": "src/app.js",
     "from": "      if (!this.storeRead) {",
     "to": "      if (true) {"
+  },
+  {
+    "name": "I10 floor bypasses the room",
+    "file": "src/app.js",
+    "from": "const release = await this.waitRoom(key, sendBy);",
+    "to": "const release = () => {};"
+  },
+  {
+    "name": "I10 command ignores a command in flight",
+    "file": "src/app.js",
+    "from": "    if (this.inFlight.has(key)) {\n      return undefined;\n    }",
+    "to": "    if (this.inFlight.has(key) && tenths === FLOOR) {\n      return undefined;\n    }"
+  },
+  {
+    "name": "I10 floor waits without bound",
+    "file": "src/app.js",
+    "from": "await this.within(this.inFlight.get(key).done, left)",
+    "to": "await this.inFlight.get(key).done"
+  },
+  {
+    "name": "I10 command reads back over a waiting floor",
+    "file": "src/app.js",
+    "from": "    if ((this.floorSeq.get(key) ?? 0) !== floors) {\n      // A floor waits",
+    "to": "    if (false) {\n      // A floor waits"
+  },
+  {
+    "name": "r3 old floors key kept",
+    "file": "src/store.js",
+    "from": "    tunePauses,\n    sourceTimes,",
+    "to": "    tunePauses,\n    floors: own(raw, \"floors\"),\n    sourceTimes,"
+  },
+  {
+    "name": "m10 429 told as read at 5 and 20 s",
+    "file": "src/app.js",
+    "from": "const held = this.accountPaused() || this.tunePaused(tuneId);",
+    "to": "const held = false;"
   }
 ]

@@ -88,7 +88,7 @@ test('saves one at a time, the last one wins', async (t) => {
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { n: 5 });
 });
 
-test('the state is repaired and bounded: pauses at most 6 h, future floors invalid', () => {
+test('the state is repaired and bounded: pauses at most 6 h, an old floor key dropped', () => {
   const now = Date.UTC(2026, 11, 9);
   const m = normalizeMemory(
     {
@@ -111,14 +111,12 @@ test('the state is repaired and bounded: pauses at most 6 h, future floors inval
   assert.equal(m.refused, null);
   assert.equal(m.pausedUntil, now + TIMINGS.pauseMax);
   assert.deepEqual(Object.keys(m.tunePauses), ['ok-1']);
-  assert.deepEqual(Object.keys(m.floors), ['a_b', 'g_h']);
-  assert.equal(m.floors.a_b.sends, 3);
-  // `from`: a list of setpoints; anything else (an old single value) = unknown, never re-sent.
-  assert.deepEqual(m.floors.a_b.from, []);
-  assert.deepEqual(m.floors.g_h.from, [18, 20.5, 1, 2]);
+  // Floors kept by an older version (re-sends, removed in review r3): dropped.
+  assert.equal(m.floors, undefined);
+  assert.equal(Object.hasOwn(serializeMemory(m), 'floors'), false);
   assert.deepEqual(Object.keys(m.sourceTimes), ['a_b:temperature']);
   assert.equal(serializeMemory(m).extra, undefined);
-  assert.deepEqual(normalizeMemory('garbage', now).floors, {});
+  assert.equal(normalizeMemory('garbage', now).floors, undefined);
 });
 
 test('fingerprints: 8 bits each, different labels, salted; never the token', () => {

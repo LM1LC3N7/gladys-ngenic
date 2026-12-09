@@ -122,10 +122,6 @@ export const T = {
       `The configuration could not be read from Gladys: again in ${wait.en}.`,
       `La configuration n’a pas pu être lue depuis Gladys : nouvel essai dans ${wait.fr}.`,
     ),
-  floorGivenUp: both(
-    'A frost floor setpoint was not seen applied (after 3 re-sends, or the setpoint it replaced unknown): check the Ngenic app.',
-    'Une consigne plancher (hors gel) n’a pas été vue appliquée (après 3 renvois, ou consigne remplacée inconnue) : vérifiez l’application Ngenic.',
-  ),
   test: {
     cooldown: both('Tested less than 10 s ago.', 'Testé il y a moins de 10 s.'),
   },
@@ -184,8 +180,13 @@ export const ERRORS = {
     ),
   sentUnconfirmed: (reason) =>
     both(
-      `Sent, without confirmation (${reason}): the next reads will show it (5 and 20 s later, unless a pause holds them).`,
-      `Envoyée, sans confirmation (${reason}) : les prochaines lectures la montreront (5 et 20 s plus tard, sauf pause).`,
+      `Sent, without confirmation (${reason}): the reads 5 and 20 s later will show it (the next poll if Ngenic is not answering). Never sent again on its own.`,
+      `Envoyée, sans confirmation (${reason}) : les lectures 5 et 20 s plus tard la montreront (la lecture régulière suivante si Ngenic ne répond pas). Jamais renvoyée seule.`,
+    ),
+  sentUnconfirmedPaused: (reason) =>
+    both(
+      `Sent, without confirmation (${reason}): Ngenic asked to slow down or is failing; the first read after the pause will show it. Never sent again on its own.`,
+      `Envoyée, sans confirmation (${reason}) : Ngenic a demandé de ralentir ou est en panne ; la première lecture après la pause la montrera. Jamais renvoyée seule.`,
     ),
   notYetApplied: both(
     'Sent, not yet applied: Ngenic still shows the previous setpoint; the next reads will show it (5 and 20 s later, unless a pause holds them).',
@@ -196,32 +197,21 @@ export const ERRORS = {
       `Sent, but Ngenic now shows ${value} °C: the next reads will tell (5 and 20 s later, unless a pause holds them).`,
       `Envoyée, mais Ngenic montre maintenant ${value} °C : les prochaines lectures le diront (5 et 20 s plus tard, sauf pause).`,
     ),
-  floorPending: (resend) =>
-    resend
-      ? both(
-          'Frost floor sent without confirmation: the next reads check the room and send it again (3 times at most) while it still shows the setpoint it replaced.',
-          'Consigne plancher (hors gel) envoyée sans confirmation : les lectures suivantes relisent la pièce et la renvoient (3 fois au plus) tant qu’elle montre la consigne remplacée.',
-        )
-      : both(
-          'Frost floor sent without confirmation: never sent again on its own (the setpoint it replaced is unknown).',
-          'Consigne plancher (hors gel) envoyée sans confirmation : jamais renvoyée seule (la consigne remplacée est inconnue).',
-        ),
-  floorNotSent: (reason, resend) =>
-    resend
-      ? both(
-          `Frost floor not sent (${reason}): the next reads check the room and send it (3 times at most) while it still shows the setpoint it replaced.`,
-          `Consigne plancher (hors gel) non envoyée (${reason}) : les lectures suivantes relisent la pièce et l’envoient (3 fois au plus) tant qu’elle montre la consigne remplacée.`,
-        )
-      : both(
-          `Frost floor not sent (${reason}): never sent on its own (the setpoint it replaced is unknown).`,
-          `Consigne plancher (hors gel) non envoyée (${reason}) : jamais envoyée seule (la consigne remplacée est inconnue).`,
-        ),
+  floorNotSent: (reason) =>
+    both(
+      `Frost floor not sent (${reason}). Nothing sent: never sent on its own later.`,
+      `Consigne plancher (hors gel) non envoyée (${reason}). Rien envoyé : jamais envoyée seule plus tard.`,
+    ),
+  floorBusy: both(
+    'Frost floor not sent: a command of this room is still running (one at a time). Nothing sent: try again in a few seconds.',
+    'Consigne plancher (hors gel) non envoyée : une commande de cette pièce est en cours (une à la fois). Rien envoyé : réessayez dans quelques secondes.',
+  ),
   floorNoToken: both(
-    'Frost floor not sent: no token known (configuration empty or not read from Gladys yet). Nothing sent, nothing kept.',
-    'Consigne plancher (hors gel) non envoyée : aucun jeton connu (configuration vide ou pas encore lue depuis Gladys). Rien envoyé, rien gardé.',
+    'Frost floor not sent: no token known (configuration empty or not read from Gladys yet). Nothing sent.',
+    'Consigne plancher (hors gel) non envoyée : aucun jeton connu (configuration vide ou pas encore lue depuis Gladys). Rien envoyé.',
   ),
   floorTokenRefused: both(
-    'Frost floor not sent: Ngenic refused this token. Save a valid token. Nothing sent, nothing kept.',
-    'Consigne plancher (hors gel) non envoyée : Ngenic a refusé ce jeton. Enregistrez un jeton valide. Rien envoyé, rien gardé.',
+    'Frost floor not sent: Ngenic refused this token. Save a valid token. Nothing sent.',
+    'Consigne plancher (hors gel) non envoyée : Ngenic a refusé ce jeton. Enregistrez un jeton valide. Rien envoyé.',
   ),
 };
