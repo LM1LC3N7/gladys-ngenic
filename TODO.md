@@ -151,3 +151,7 @@ real Ngenic API (no account): first real user feedback needed.
 - No `keywords` in the manifest (store rule). `countries: ["SE"]`,
   `gladys_version: ">=5.3.0"`, category `climate`.
 - `test/kit`: copy of gladys-testkit (Apache-2.0) so the CI has it.
+
+## Next patch
+
+Review r5 minors: correct the docs of 5xx pauses (a Tune pause never shorter than the read interval, not doubled; a 5xx on a setpoint pauses the whole Tune), add tests for the 3 route-pause guards (mutants Q29, Q36, Q37).
