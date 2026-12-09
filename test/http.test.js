@@ -4,6 +4,7 @@
 // late start, error bodies of any type; and the client on top of it.
 // -----------------------------------------------------------------------------
 
+import { createServer } from 'node:net';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CODES } from '../src/ngenic/errors.js';
@@ -74,6 +75,34 @@ test('a connection not up in time: LATE, nothing sent', async (t) => {
     (err) => err.code === CODES.LATE && !err.sent,
   );
   assert.equal(srv.count('/x'), 0);
+});
+
+test('a deadline met before the connection is up: a timeout, never "sent" (r4, Q17)', async (t) => {
+  // A server that accepts TCP but never answers the TLS handshake.
+  const sockets = new Set();
+  const srv = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    srv.close();
+  });
+  await assert.rejects(
+    httpsRequest({
+      method: 'PUT',
+      url: `https://device:${srv.address().port}/x`,
+      body: '{}',
+      timeout: 300,
+      maxBytes: 1024,
+      ca: certs.device.cert,
+      lookup,
+    }),
+    (err) => err.code === CODES.TIMEOUT && err.sent === false,
+  );
 });
 
 test('an unknown certificate is refused before any request', async (t) => {

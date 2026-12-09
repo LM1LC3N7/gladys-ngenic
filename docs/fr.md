@@ -76,8 +76,9 @@ cette version est ignoré.)
 
 Le plancher prend la place de la pièce comme toute commande : une commande de
 la même pièce pas encore partie quand il est demandé est abandonnée (rien
-envoyé) et le plancher part aussitôt ; une commande déjà partie est attendue
-(sans sa relecture), dans les 2,7 s après le clic ; au-delà, le plancher est
+envoyé) et le plancher part dès que la requête en cours de cette commande (sa
+lecture de la pièce) se termine, au plus tard 2,7 s après le clic ; une
+commande déjà partie est attendue (sans sa relecture), dans les mêmes 2,7 s ; au-delà, le plancher est
 refusé, rien envoyé (« une commande de cette pièce est en cours » : recliquez).
 Une commande demandée pendant le plancher est refusée, rien envoyé. Le
 plancher est aussi refusé, rien envoyé : sans jeton dans la configuration, ou
@@ -85,6 +86,15 @@ avec le jeton refusé par Ngenic ; si Ngenic lui répond 401 ou 404, il est
 « refusé : non appliqué ». Ngenic chauffe d’après la pièce choisie comme
 `activeControl` dans son application : un plancher confirmé sur une autre
 pièce peut ne rien changer au chauffage.
+
+**Depuis une scène**, régler la consigne d’une pièce à exactement 12 °C
+envoie le plancher hors gel de la même façon (même case décochée ou pendant
+une pause), une fois. Une scène ne montre pas la réponse d’une commande : un
+plancher « envoyé, sans confirmation » ou « rien envoyé » n’y laisse aucune
+trace. Vérifiez ensuite la consigne de la pièce publiée dans Gladys : après un
+plancher parti, Ngenic est relu 5 et 20 s plus tard (à la première lecture
+après une pause, s’il y en a une) ; après un plancher pas parti, la consigne
+reste simplement celle d’avant.
 
 ## Pannes
 
@@ -95,9 +105,19 @@ pièce peut ne rien changer au chauffage.
   10 min, puis jusqu’à toutes les heures.
 - **Limite de requêtes** (HTTP 429, ou `X-RateLimit-Remaining` à 0) : une
   pause de 1 min à 6 h selon le `Retry-After` / l’heure de remise à zéro de
-  Ngenic, gardée au redémarrage ; seul un clic sur le plancher hors gel passe. Un 5xx ne
-  met en pause que le système Tune en échec ; un 5xx de la liste des systèmes
-  Tune met le compte en pause (état « Ngenic est en panne »).
+  Ngenic, gardée au redémarrage ; seul un clic sur le plancher hors gel passe.
+- **Erreurs du serveur** (HTTP 5xx) : seul ce qui a échoué est mis en pause,
+  selon son `Retry-After` (sinon l’intervalle de lecture, doublé tant que ça
+  dure), gardée au redémarrage : la liste des systèmes Tune met le compte en
+  pause (état « Ngenic est en panne ») ; les pièces d’un système Tune mettent
+  ce système Tune en pause ; une route secondaire (les nœuds, un type de
+  mesure, l’état des nœuds) ne met en pause que cette route de ce système
+  Tune : le reste est lu et publié, les appareils restent joignables et les
+  consignes partent (une pile n’est publiée que d’après un état de nœud lu
+  dans ce tour).
+- Une consigne refusée à cause d’une pause en dit la cause : « Ngenic a
+  demandé de ralentir » seulement après un 429 ou `X-RateLimit-Remaining` à
+  0, « Ngenic est en panne » après un 5xx.
 - `/data` illisible, ou sans réponse sous 3 s : rien n’est lu, le fichier est
   relu toutes les 10 s et jamais écrasé entre-temps ; le bouton lit Ngenic
   quand même, et un clic sur le plancher hors gel part quand même.

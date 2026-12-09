@@ -13,10 +13,13 @@
 //     (10 min, doubled up to 1 h);
 //   - HTTP 429, or X-RateLimit-Remaining at 0: a pause of the account (the
 //     limit is per account and IP address), Retry-After / X-RateLimit-Reset
-//     kept, 1 min to 6 h, persisted; a 5xx pauses only the Tune system whose
-//     route failed (persisted too), a 5xx of the list of Tune systems the
-//     account ("Ngenic is failing"); every path honours them, the floor
-//     setpoint (protective) excepted;
+//     kept, 1 min to 6 h, persisted; a 5xx pauses only what failed
+//     (persisted too): the list of Tune systems -> the account ("Ngenic is
+//     failing"), the rooms of a Tune -> that Tune, a secondary route (nodes,
+//     a measurement type, node status) -> that route of that Tune only (the
+//     rest of the round is read and published, the devices stay reachable);
+//     every path honours them, the floor setpoint (protective) excepted; a
+//     command refused by a pause tells which (429 or 5xx);
 //   - anything else: 30 s, 1, 2, 5 min, never sooner than the interval;
 //   - one Tune system failing never stops the others; a reconnection to
 //     Gladys clears none of these.
@@ -41,9 +44,9 @@
 //     missing read or /data (protective); refused unsent without a usable
 //     token (none, or the refused one). It takes the room's place like any
 //     command: it waits for the command in flight within its 2.7 s (one that
-//     arrived before it and has not left is dropped unsent, and gives way at
-//     once), else "nothing sent". Its body is `{ targetTemperature: 12 }`
-//     only; a success only when a read-back shows 12 °C. Never kept in
+//     arrived before it and has not left is dropped unsent, and gives way as
+//     soon as its request under way ends), else "nothing sent". Its body is
+//     `{ targetTemperature: 12 }` only; a success only when a read-back shows 12 °C. Never kept in
 //     /data, never sent again by a read, a restart or a new token (review r3,
 //     2026-12-09: every automatic re-send could overwrite a setpoint of the
 //     user).
@@ -166,6 +169,8 @@ export class NgenicApp {
     /** The account pause (429), in monotonic time; mirrors memory.pausedUntil. */
     this.pausedUntil = 0;
     this.tunePausedUntil = new Map();
+    /** `${tuneId}:${route}` -> end of the pause of a secondary route after a 5xx (monotonic). */
+    this.routePausedUntil = new Map();
     this.configTimer = undefined;
     this.configAttempt = 0;
     this.configFailures = 0;
@@ -236,10 +241,29 @@ export class NgenicApp {
     // r3): normalizeMemory drops it, never sent.
     const loaded = normalizeMemory(result?.status === 'ok' ? result.data : null, this.wall());
     // What this run learnt meanwhile (a refusal, a pause) is kept.
+    const later = (a, b) => {
+      const out = { ...a };
+      for (const [k, v] of Object.entries(b)) {
+        out[k] = Math.max(out[k] ?? 0, v);
+      }
+      return out;
+    };
     this.memory = {
       ...loaded,
-      refused: this.memory.refusedThisRun ? this.memory.refused : loaded.refused,
+      // A refusal of this run is kept, under the salt of the file read.
+      refused: this.memory.refusedThisRun
+        ? this.refusedToken !== undefined
+          ? fingerprintsOf(loaded.salt, this.refusedToken)
+          : this.memory.refused
+        : loaded.refused,
+      refusedThisRun: this.memory.refusedThisRun,
       pausedUntil: Math.max(loaded.pausedUntil, this.memory.pausedUntil),
+      pauseKind:
+        this.memory.pausedUntil >= loaded.pausedUntil && this.memory.pausedUntil > 0
+          ? this.memory.pauseKind
+          : loaded.pauseKind,
+      tunePauses: later(loaded.tunePauses, this.memory.tunePauses),
+      routePauses: later(loaded.routePauses, this.memory.routePauses),
     };
     this.storeState = 'ok';
     this.storeCode = undefined;
@@ -296,9 +320,16 @@ export class NgenicApp {
     const wall = this.wall();
     const mono = this.mono();
     const toMono = (until) => (until > wall ? mono + Math.min(until - wall, TIMINGS.pauseMax) : 0);
-    this.pausedUntil = Math.max(this.pausedUntil, toMono(this.memory.pausedUntil));
+    const account = toMono(this.memory.pausedUntil);
+    if (account > this.pausedUntil) {
+      this.pausedUntil = account;
+      this.pauseKind = this.memory.pauseKind;
+    }
     for (const [id, until] of Object.entries(this.memory.tunePauses)) {
       this.tunePausedUntil.set(id, Math.max(this.tunePausedUntil.get(id) ?? 0, toMono(until)));
+    }
+    for (const [key, until] of Object.entries(this.memory.routePauses)) {
+      this.routePausedUntil.set(key, Math.max(this.routePausedUntil.get(key) ?? 0, toMono(until)));
     }
   }
 
@@ -361,9 +392,15 @@ export class NgenicApp {
   async start(raw = {}) {
     const previous = this.account;
     this.stopAccount();
+    const ticket = this.generation;
     // The read of the old token ends muted (generation); never awaited unbounded.
     if (previous?.running) {
       await this.within(previous.running, TIMINGS.storeBound);
+      // stop() (or a newer start) came meanwhile: this start never goes on
+      // (no request, no timer after stop(): review r4, m11).
+      if (ticket !== this.generation || this.stopped) {
+        return;
+      }
     }
     this.stopped = false;
     this.config = normalizeConfig(raw);
@@ -551,6 +588,7 @@ export class NgenicApp {
     this.pausedUntil = until;
     this.pauseKind = kind;
     this.memory.pausedUntil = this.wall() + wait;
+    this.memory.pauseKind = kind;
     void this.saveMemory();
     this.logger.warn(
       `Ngenic ${kind === 'down' ? 'server error' : 'rate limit'} (${why}): paused for ${Math.round(wait / 1000)} s`,
@@ -570,6 +608,24 @@ export class NgenicApp {
     this.logger.warn(
       `Ngenic ${err.message} on a Tune system: it pauses for ${Math.round(wait / 1000)} s`,
     );
+  }
+
+  /**
+   * A pause of one secondary route of one Tune after a 5xx: its Retry-After,
+   * else `step`, 1 min to 6 h, persisted. The rest of the Tune is read.
+   */
+  pauseRoute(key, err, step) {
+    const wait = Math.min(TIMINGS.pauseMax, Math.max(TIMINGS.pauseMin, err.retryAfterMs ?? step));
+    this.routePausedUntil.set(key, this.mono() + wait);
+    const wall = this.wall();
+    const kept = Object.entries(this.memory.routePauses).filter(([, until]) => until > wall);
+    this.memory.routePauses = { ...Object.fromEntries(kept), [key]: wall + wait };
+    void this.saveMemory();
+    return wait;
+  }
+
+  routePaused(key) {
+    return (this.routePausedUntil.get(key) ?? 0) > this.mono();
   }
 
   /** A 429 met anywhere: the account pause; a 5xx: the pause of `tuneId` (or the account). */
@@ -762,7 +818,7 @@ export class NgenicApp {
     const { client } = account;
     try {
       if (!data.types || this.mono() - data.nodesAt >= TIMINGS.listInterval) {
-        await this.secondary(data, 'nodes', async () => {
+        await this.secondary(tune.id, data, 'nodes', async () => {
           const types = nodesOf((await client.nodes(tune.id)).data);
           if (!types) {
             throw new NgenicError(CODES.BAD_ANSWER, { sent: true });
@@ -792,7 +848,7 @@ export class NgenicApp {
         [MEASUREMENTS.TEMPERATURE, 'temperatures'],
         [MEASUREMENTS.HUMIDITY, 'humidities'],
       ]) {
-        await this.secondary(data, type, async () => {
+        await this.secondary(tune.id, data, type, async () => {
           const result = await client.latest(tune.id, type);
           const map = latestOf(result.data, type);
           if (!map) {
@@ -802,7 +858,7 @@ export class NgenicApp {
           data.skew = result.serverNow === undefined ? 0 : result.serverNow - this.wall();
         });
       }
-      await this.secondary(data, 'status', async () => {
+      await this.secondary(tune.id, data, 'status', async () => {
         const map = statusOf((await client.nodeStatus(tune.id)).data);
         if (!map) {
           throw new NgenicError(CODES.BAD_ANSWER, { sent: true });
@@ -834,31 +890,44 @@ export class NgenicApp {
   }
 
   /**
-   * A secondary route (nodes, measurements, status): refused (4xx), it is
-   * read again after 10 min, doubled up to 1 h, and the rest goes on; its
-   * last values stay (with their source time: never published once old).
-   * A 429 or a 5xx goes up (a pause).
+   * A secondary route (nodes, measurements, status) of one Tune: refused
+   * (4xx), it is read again after 10 min, doubled up to 1 h; a 5xx pauses
+   * that route only (its Retry-After, else the interval doubled up to 1 h,
+   * persisted); either way the rest of the round goes on and is published
+   * (review r4, I11). Its last measurements stay with their source time
+   * (never published once old); the node statuses are dropped (a battery
+   * is published only from a status read in that round: m13). A 429 goes
+   * up (the account pause: the limit is per account).
    */
-  async secondary(data, route, fn) {
+  async secondary(tuneId, data, route, fn) {
     const entry = data.secondary.get(route);
-    if (entry && entry.until > this.mono()) {
+    const key = `${tuneId}:${route}`;
+    if ((entry && entry.until > this.mono()) || this.routePaused(key)) {
       return;
     }
     try {
       await fn();
       data.secondary.delete(route);
     } catch (err) {
-      if (isRateLimited(err) || isServerError(err) || err.code === CODES.CLOSED) {
+      if (route === 'status') {
+        data.statuses = new Map();
+      }
+      if (isRateLimited(err) || err.code === CODES.CLOSED) {
         throw err;
       }
+      const server = isServerError(err);
       const step = entry
         ? Math.min(TIMINGS.secondaryMax, entry.step * 2)
-        : err.code === CODES.HTTP
-          ? TIMINGS.secondaryMin
-          : this.interval;
-      data.secondary.set(route, { until: this.mono() + step, step });
+        : server
+          ? Math.max(TIMINGS.pauseMin, this.interval)
+          : err.code === CODES.HTTP
+            ? TIMINGS.secondaryMin
+            : this.interval;
+      const wait = server ? this.pauseRoute(key, err, step) : step;
+      // A 5xx is held by routePausedUntil (persisted); its step is kept here.
+      data.secondary.set(route, { until: server ? 0 : this.mono() + wait, step });
       this.logger.warn(
-        `Ngenic: ${route} not read (${reasonOf(err)}); again in ${Math.round(step / 60_000)} min`,
+        `Ngenic: ${route} not read (${reasonOf(err)}); again in ${Math.round(wait / 60_000)} min`,
       );
     }
   }
@@ -1235,7 +1304,8 @@ export class NgenicApp {
   }
 
   busyText(wait) {
-    return this.pauseKind === 'down' ? T.down(age(wait)) : T.busy(age(wait));
+    const text = { rate: T.busy, down: T.down }[this.pauseKind] ?? T.pausedEither;
+    return text(age(wait));
   }
 
   /** A device was created (or updated): send its current values at once. */
@@ -1397,8 +1467,13 @@ export class NgenicApp {
     if (!this.config.allowSetpoints) {
       throw this.refusal(ERRORS.setpointsDisabled);
     }
-    if (this.accountPaused() || this.tunePaused(target.tuneId)) {
-      throw this.refusal(ERRORS.paused);
+    if (this.accountPaused()) {
+      // The real cause: a 429 / X-RateLimit, a 5xx of the list, or unknown (older /data).
+      throw this.refusal(ERRORS.paused[this.pauseKind] ?? ERRORS.paused.either);
+    }
+    if (this.tunePaused(target.tuneId)) {
+      // Only a 5xx of this Tune's rooms pauses it.
+      throw this.refusal(ERRORS.paused.down);
     }
     if (generation !== this.generation || this.account !== account || this.stopped) {
       throw this.refusal(ERRORS.unknownDevice);
@@ -1492,7 +1567,7 @@ export class NgenicApp {
       }
       if (err.code === CODES.HTTP && (err.status === 401 || err.status === 404)) {
         // Documented refusals of PUT /rooms/{room}: not applied.
-        this.followUp(account, key);
+        this.followUp(account, key, generation);
         throw this.refusal(ERRORS.refused(reason));
       }
       // A silence, a dropped connection, a 400, a 429, a 5xx, a status the
@@ -1500,11 +1575,11 @@ export class NgenicApp {
       // again on its own).
       this.block(err, tuneId);
       this.guard(key, { from: before, expected: tenths });
-      this.followUp(account, key);
+      this.followUp(account, key, generation);
       throw this.unconfirmed(reason, tuneId);
     }
     this.guard(key, { from: before, expected: tenths });
-    this.followUp(account, key);
+    this.followUp(account, key, generation);
     if ((this.floorSeq.get(key) ?? 0) !== floors) {
       // A floor waits for the room: it goes first, no read-back.
       throw this.unconfirmed('frost floor asked meanwhile', tuneId);
@@ -1517,9 +1592,13 @@ export class NgenicApp {
    * unless a pause (a 429, a 5xx) holds them: then the first read after it.
    */
   unconfirmed(reason, tuneId) {
-    const held = this.accountPaused() || this.tunePaused(tuneId);
+    const kind = this.accountPaused()
+      ? this.pauseKind
+      : this.tunePaused(tuneId)
+        ? 'down'
+        : undefined;
     return this.refusal(
-      held ? ERRORS.sentUnconfirmedPaused(reason) : ERRORS.sentUnconfirmed(reason),
+      kind ? ERRORS.sentUnconfirmedPaused(reason, kind) : ERRORS.sentUnconfirmed(reason),
     );
   }
 
@@ -1561,11 +1640,16 @@ export class NgenicApp {
     }
   }
 
-  /** Reads after a command, spaced: its effect, then a check. */
-  followUp(account, key) {
-    const generation = this.generation;
+  /**
+   * Reads after a command, spaced: its effect, then a check. Never armed
+   * after stop() or for a command of an older client (review r4, m12).
+   */
+  followUp(account, key, generation) {
     this.writes += 1;
     this.quietUntil.set(key, this.mono() + TIMINGS.commandSpacing);
+    if (this.stopped || generation !== this.generation || account !== this.account) {
+      return;
+    }
     for (const delay of TIMINGS.followUps) {
       const handle = this.timers.setTimeout(() => {
         account.followUps.delete(handle);
@@ -1589,7 +1673,8 @@ export class NgenicApp {
    * Exactly 12 °C: frost protection, a command like the others, sent once:
    * no option, no pause, no fresh read (protective), but the room's place
    * (one command at a time): it waits for the command in flight within 2.7 s
-   * (one that has not left yet gives way at once: floorSeq), else nothing
+   * (one that has not left yet gives way when its request under way ends:
+   * floorSeq), else nothing
    * sent. Tried again within 250 ms when it did not leave; a success only
    * when a read-back shows 12 °C. Never kept, never sent again on its own.
    */
@@ -1619,7 +1704,7 @@ export class NgenicApp {
       if (result.status === 'not sent') {
         throw this.refusal(ERRORS.floorNotSent(result.reason));
       }
-      this.followUp(account, key);
+      this.followUp(account, key, generation);
       if (result.status === 'refused') {
         // Documented refusals of PUT /rooms/{room}: not applied.
         throw this.refusal(ERRORS.refused(result.reason));

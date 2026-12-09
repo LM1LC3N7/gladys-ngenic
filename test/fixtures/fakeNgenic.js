@@ -6,7 +6,9 @@
 //
 // `ngenic.fail(match, failure)`: the next requests whose 'METHOD /path'
 // contains `match` get `failure` ({ status, body, headers, times, hang,
-// drop, delay, connectDelay }); `ngenic.headers`: added to every answer.
+// drop, delay, connectDelay, unsent }); `unsent`: the connection fails
+// before any byte is written (refused, reset), nothing reaches the API;
+// `ngenic.headers`: added to every answer.
 // -----------------------------------------------------------------------------
 
 import { CODES, NgenicError } from '../../src/ngenic/errors.js';
@@ -182,6 +184,11 @@ function request(ngenic, { method, url, headers = {}, body, timeout, sendWithin,
       return;
     }
     setTimeout(() => {
+      if (failure?.unsent) {
+        clearTimeout(timer);
+        reject(new NgenicError(CODES.UNREACHABLE, { sent: false }));
+        return;
+      }
       if (beforeSend) {
         try {
           beforeSend();

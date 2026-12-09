@@ -41,6 +41,21 @@ real Ngenic API (no account): first real user feedback needed.
   a click sends it without the option, the pause, the fresh read nor /data;
   one retry within 250 ms when it did not leave. Since review r3 it takes
   the room's place like any command (below).
+- 2026-12-09 (review r4) — I11: a 5xx of a secondary route pauses that
+  route only (above), the battery comes only from a node status read in that
+  round (m13), a command refused by a pause says its real cause. I12: a test
+  per floor guard (its guard, follow-ups, 250 ms retry, 404 refused, "never
+  left" = nothing sent, timeout before connect = not sent) and per other
+  guard (refused token on a command, measurement in the future, `stopped`,
+  refusal of this run kept when /data comes back, now under the salt of the
+  file read); all in `scripts/mutants.json`. Q12 (generation check after
+  `waitRoom`) and Q24 (refused token re-checked in `sendFloor`) are
+  equivalent mutants (the closed client and the check just before answer
+  "nothing sent" anyway): kept, no test. m11: `start()` never goes on when
+  `stop()` (or a newer start) came during its wait; m12: `followUp` arms
+  nothing after `stop()` or for an older client. m14: docs say when the floor
+  leaves and what a scene sees. The floor still has no automatic re-send
+  (r3 decision kept; review r4 found that departure acceptable).
 - 2026-12-09 (review r3, I10, m10; orchestrator's decision) — **The
   automatic re-send of the frost floor is removed.** Three reviews in a row
   (r1, r2, r3) found a way for it to overwrite a setpoint of the user (r3:
@@ -113,7 +128,14 @@ real Ngenic API (no account): first real user feedback needed.
   exact value compared in memory during the run.
 - 429 or X-RateLimit-Remaining 0: account pause (the limit is per account and
   IP), Retry-After / X-RateLimit-Reset read as seconds or date against the
-  Date header; 5xx: pause of that Tune only. Both persisted (wall clock).
+  Date header; 5xx: pause of what failed only (review r4, I11): the list ->
+  the account, the rooms -> that Tune, a secondary route (nodes, a
+  measurement type, nodestatus) -> that route of that Tune (`routePauses`),
+  the rest of the round read and published. All persisted (wall clock), the
+  account pause with its cause (`pauseKind`: rate, down, or either for an
+  older file) so a refused command never says "slow down" without a 429.
+  A 5xx of a command's own room requests (GET/PUT /rooms/{room}) still
+  pauses its Tune: those are the rooms of that Tune.
 - Measurement freshness: source time (`2019-01-31T10:29:57 Europe/Stockholm`,
   parsed with Intl) against Ngenic's Date header; > 2 h = unknown; published
   once per source time (kept in /data), again at a Gladys reconnection or a

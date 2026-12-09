@@ -75,14 +75,23 @@ is ignored.)
 
 The floor takes the room's place like any command: a command of the same
 room that had not left yet when the floor was asked is dropped (nothing sent)
-and the floor goes at once; one already sent is waited for (its read-back is
-skipped), within 2.7 s of the click; past that, the floor is refused, nothing
+and the floor goes as soon as the request that command has under way (its
+read of the room) ends, up to 2.7 s after the click; one already sent is
+waited for (its read-back is skipped), within the same 2.7 s; past that, the floor is refused, nothing
 sent ("a command of this room is still running": click again). A command asked
 while the floor is under way is refused, nothing sent. The floor is also
 refused, nothing sent: without a token in the configuration, or with the token
 Ngenic refused; when Ngenic answers 401 or 404 to it, it is "refused: not
 applied". Ngenic heats according to the room chosen as `activeControl` in its
 app: a floor confirmed on another room may change nothing to the heating.
+
+**From a scene**, setting a room's target temperature to exactly 12 °C sends
+the frost floor the same way (even with the box unticked or during a pause),
+once. A scene does not show the answer of a command: a floor "sent, without
+confirmation" or "nothing sent" leaves no trace there. Check the room's
+setpoint published in Gladys afterwards: after a floor that left, Ngenic is
+read again 5 and 20 s later (the first read after a pause, if one holds);
+after one that did not leave, the setpoint simply stays as it was.
 
 ## Failures
 
@@ -93,9 +102,18 @@ app: a floor confirmed on another room may change nothing to the heating.
   to every hour.
 - **Rate limit** (HTTP 429, or `X-RateLimit-Remaining` at 0): a pause of 1 min
   to 6 h following Ngenic's `Retry-After` / reset time, kept across restarts;
-  only a frost floor click goes through. A 5xx pauses only the Tune system that
-  failed; a 5xx of the list of Tune systems pauses the account (status
-  "Ngenic is failing").
+  only a frost floor click goes through.
+- **Server errors** (HTTP 5xx) pause only what failed, for its `Retry-After`
+  (else the poll interval, doubled while it lasts), kept across restarts: the
+  list of Tune systems pauses the account (status "Ngenic is failing"); the
+  rooms of a Tune system pause that Tune system; a secondary route (the nodes,
+  a measurement type, the node status) pauses that route of that Tune system
+  only: the rest is still read and published, the devices stay reachable and
+  setpoints still go (a battery level is published only from a node status
+  read in that round).
+- A setpoint refused because of a pause says which: "Ngenic asked to slow
+  down" only after a 429 or `X-RateLimit-Remaining` at 0, "Ngenic is failing"
+  after a 5xx.
 - `/data` unreadable, or not answering within 3 s: nothing is read, the file
   is read again every 10 s and never overwritten meanwhile; the button reads
   Ngenic anyway, and a frost floor click still leaves.

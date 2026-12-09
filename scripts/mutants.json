@@ -20,8 +20,8 @@
   {
     "name": "pause ignored by commands",
     "file": "src/app.js",
-    "from": "if (this.accountPaused() || this.tunePaused(target.tuneId)) {",
-    "to": "if (false) {"
+    "from": "if (this.accountPaused()) {\n      // The real cause",
+    "to": "if (false) {\n      // The real cause"
   },
   {
     "name": "floor seq ignored",
@@ -102,10 +102,10 @@
     "to": "if (false) {"
   },
   {
-    "name": "secondary not spaced",
+    "name": "secondary not spaced (a 5xx route pause ignored)",
     "file": "src/app.js",
-    "from": "    if (entry && entry.until > this.mono()) {\n      return;\n    }",
-    "to": ""
+    "from": "if ((entry && entry.until > this.mono()) || this.routePaused(key)) {",
+    "to": "if (entry && entry.until > this.mono()) {"
   },
   {
     "name": "token refusal on any 401",
@@ -290,13 +290,121 @@
   {
     "name": "r3 old floors key kept",
     "file": "src/store.js",
-    "from": "    tunePauses,\n    sourceTimes,",
-    "to": "    tunePauses,\n    floors: own(raw, \"floors\"),\n    sourceTimes,"
+    "from": "    tunePauses,\n    routePauses,\n    sourceTimes,",
+    "to": "    tunePauses,\n    routePauses,\n    floors: own(raw, \"floors\"),\n    sourceTimes,"
   },
   {
     "name": "m10 429 told as read at 5 and 20 s",
     "file": "src/app.js",
-    "from": "const held = this.accountPaused() || this.tunePaused(tuneId);",
-    "to": "const held = false;"
+    "from": "    const kind = this.accountPaused()\n      ? this.pauseKind\n      : this.tunePaused(tuneId)\n        ? 'down'\n        : undefined;",
+    "to": "    const kind = undefined;"
+  },
+  {
+    "name": "r4 Q6 floor guard removed",
+    "file": "src/app.js",
+    "from": "      this.guard(key, { from: before, expected: FLOOR });\n",
+    "to": ""
+  },
+  {
+    "name": "r4 Q7 floor follow-up removed",
+    "file": "src/app.js",
+    "from": "      this.followUp(account, key, generation);\n      if (result.status === 'refused') {",
+    "to": "      if (result.status === 'refused') {"
+  },
+  {
+    "name": "r4 Q8 floor not retried within 250 ms",
+    "file": "src/app.js",
+    "from": "if (attempt > 0 || this.mono() - started >= TIMINGS.floorBudget) {",
+    "to": "if (true) {"
+  },
+  {
+    "name": "r4 Q9 floor 404 uncertain",
+    "file": "src/app.js",
+    "from": "const refused = err.code === CODES.HTTP && (err.status === 401 || err.status === 404);",
+    "to": "const refused = err.code === CODES.HTTP && err.status === 401;"
+  },
+  {
+    "name": "r4 Q17 timeout before connect counted sent",
+    "file": "src/ngenic/http.js",
+    "from": "() => finish(new NgenicError(CODES.TIMEOUT, { sent: connected })),",
+    "to": "() => finish(new NgenicError(CODES.TIMEOUT, { sent: true })),"
+  },
+  {
+    "name": "r4 Q18 future measurement trusted",
+    "file": "src/app.js",
+    "from": "return old <= TIMINGS.staleAfter && old >= -5 * 60 * SECOND ? m : undefined;",
+    "to": "return old <= TIMINGS.staleAfter ? m : undefined;"
+  },
+  {
+    "name": "r4 Q19 refused token sent by a normal command",
+    "file": "src/app.js",
+    "from": "    if (this.isRefused(this.config.token)) {\n      throw this.refusal(ERRORS.noToken);\n    }",
+    "to": ""
+  },
+  {
+    "name": "r4 Q20 floor not sent told unconfirmed",
+    "file": "src/app.js",
+    "from": "      if (result.status === 'not sent') {\n        throw this.refusal(ERRORS.floorNotSent(result.reason));\n      }",
+    "to": "      if (result.status === 'not sent') {\n        throw this.unconfirmed(result.reason, tuneId);\n      }"
+  },
+  {
+    "name": "r4 Q22 stop flag never set",
+    "file": "src/app.js",
+    "from": "  async stop() {\n    this.stopped = true;",
+    "to": "  async stop() {"
+  },
+  {
+    "name": "r4 Q23 refusal of this run lost on a later /data load",
+    "file": "src/app.js",
+    "from": "      refused: this.memory.refusedThisRun\n",
+    "to": "      refused: false\n"
+  },
+  {
+    "name": "r4 I11 secondary 5xx pauses the whole Tune",
+    "file": "src/app.js",
+    "from": "      if (isRateLimited(err) || err.code === CODES.CLOSED) {\n        throw err;\n      }\n      const server",
+    "to": "      if (isRateLimited(err) || isServerError(err) || err.code === CODES.CLOSED) {\n        throw err;\n      }\n      const server"
+  },
+  {
+    "name": "r4 I11 Tune pause told as a rate limit",
+    "file": "src/app.js",
+    "from": "      throw this.refusal(ERRORS.paused.down);",
+    "to": "      throw this.refusal(ERRORS.paused.rate);"
+  },
+  {
+    "name": "r4 I11 pause cause not persisted",
+    "file": "src/app.js",
+    "from": "    this.memory.pauseKind = kind;\n",
+    "to": ""
+  },
+  {
+    "name": "r4 I11 pause cause not read back",
+    "file": "src/app.js",
+    "from": "      this.pauseKind = this.memory.pauseKind;\n",
+    "to": ""
+  },
+  {
+    "name": "r4 I11 secondary 5xx pause not persisted",
+    "file": "src/app.js",
+    "from": "    this.memory.routePauses = { ...Object.fromEntries(kept), [key]: wall + wait };\n",
+    "to": ""
+  },
+  {
+    "name": "r4 m11 start goes on after stop()",
+    "file": "src/app.js",
+    "from": "      if (ticket !== this.generation || this.stopped) {\n        return;\n      }\n",
+    "to": ""
+  },
+  {
+    "name": "r4 m12 follow-up armed after stop()",
+    "file": "src/app.js",
+    "from": "    if (this.stopped || generation !== this.generation || account !== this.account) {\n      return;\n    }\n    for (const delay",
+    "to": "    for (const delay"
+  },
+  {
+    "name": "r4 m13 battery of an unread status kept",
+    "file": "src/app.js",
+    "from": "      if (route === 'status') {\n        data.statuses = new Map();\n      }\n",
+    "to": ""
   }
 ]

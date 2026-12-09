@@ -63,8 +63,11 @@ scripts/cover.mjs, scripts/mutants.mjs (+ scripts/mutants.json)
   (TuneListItem `name`, `userName`) are never read.
 - **Token refused** only on a 401 of GET /tunes; no automatic retry; a new
   token is always tried.
-- **Pauses**: 429 / X-RateLimit-Remaining 0 pause the account, a 5xx the Tune;
-  persisted; every path honours them except a frost floor click.
+- **Pauses**: 429 / X-RateLimit-Remaining 0 pause the account; a 5xx pauses
+  what failed only (GET /tunes: the account; the rooms: the Tune; a secondary
+  route: that route of that Tune, the round still published); persisted with
+  their cause (`pauseKind`, `routePauses`); every path honours them except a
+  frost floor click; a refused command says the real cause (429 or 5xx).
 - **Setpoint**: never a switch nor a writable binary; option checked on
   arrival, after the fresh read and in beforeSend; 12 °C to the ceiling (25 °C
   at most); a success only on a read-back showing the value; never sent again

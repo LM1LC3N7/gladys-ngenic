@@ -98,6 +98,14 @@ export const T = {
       ),
       wait,
     ),
+  pausedEither: (wait) =>
+    join(
+      both(
+        'Ngenic paused the reads (a rate limit or a server error, kept from before a restart): next read in',
+        'Ngenic a mis les lectures en pause (limite de requêtes ou panne, gardée d’avant un redémarrage) : prochaine lecture dans',
+      ),
+      wait,
+    ),
   unreachable: (reason, wait) =>
     both(
       `Ngenic not reachable (${reason}): next try in ${wait.en}.`,
@@ -143,10 +151,21 @@ export const ERRORS = {
       `Consigne hors de ${low}–${high} °C (le plafond de la configuration). Rien envoyé.`,
     ),
   noToken: both('No usable token. Nothing sent.', 'Aucun jeton utilisable. Rien envoyé.'),
-  paused: both(
-    'Ngenic asked to slow down: try again later. Nothing sent.',
-    'Ngenic a demandé de ralentir : réessayez plus tard. Rien envoyé.',
-  ),
+  /** A command during a pause, by its real cause (src/app.js pauseKind). */
+  paused: {
+    rate: both(
+      'Ngenic asked to slow down (HTTP 429 or rate limit reached): try again later. Nothing sent.',
+      'Ngenic a demandé de ralentir (HTTP 429 ou limite de requêtes atteinte) : réessayez plus tard. Rien envoyé.',
+    ),
+    down: both(
+      'Ngenic is failing (HTTP 5xx): try again later. Nothing sent.',
+      'Ngenic est en panne (HTTP 5xx) : réessayez plus tard. Rien envoyé.',
+    ),
+    either: both(
+      'Ngenic reads are paused (a rate limit or a server error, kept from before a restart): try again later. Nothing sent.',
+      'Les lectures de Ngenic sont en pause (limite de requêtes ou panne, gardée d’avant un redémarrage) : réessayez plus tard. Rien envoyé.',
+    ),
+  },
   stillRunning: both(
     'A command of this room is still running: try again in a few seconds. Nothing sent.',
     'Une commande de cette pièce est en cours : réessayez dans quelques secondes. Rien envoyé.',
@@ -183,11 +202,17 @@ export const ERRORS = {
       `Sent, without confirmation (${reason}): the reads 5 and 20 s later will show it (the next poll if Ngenic is not answering). Never sent again on its own.`,
       `Envoyée, sans confirmation (${reason}) : les lectures 5 et 20 s plus tard la montreront (la lecture régulière suivante si Ngenic ne répond pas). Jamais renvoyée seule.`,
     ),
-  sentUnconfirmedPaused: (reason) =>
-    both(
-      `Sent, without confirmation (${reason}): Ngenic asked to slow down or is failing; the first read after the pause will show it. Never sent again on its own.`,
-      `Envoyée, sans confirmation (${reason}) : Ngenic a demandé de ralentir ou est en panne ; la première lecture après la pause la montrera. Jamais renvoyée seule.`,
-    ),
+  sentUnconfirmedPaused: (reason, kind) => {
+    const why =
+      {
+        rate: both('Ngenic asked to slow down', 'Ngenic a demandé de ralentir'),
+        down: both('Ngenic is failing', 'Ngenic est en panne'),
+      }[kind] ?? both('the reads are paused', 'les lectures sont en pause');
+    return both(
+      `Sent, without confirmation (${reason}): ${why.en}; the first read after the pause will show it. Never sent again on its own.`,
+      `Envoyée, sans confirmation (${reason}) : ${why.fr} ; la première lecture après la pause la montrera. Jamais renvoyée seule.`,
+    );
+  },
   notYetApplied: both(
     'Sent, not yet applied: Ngenic still shows the previous setpoint; the next reads will show it (5 and 20 s later, unless a pause holds them).',
     'Envoyée, pas encore appliquée : Ngenic montre encore la consigne précédente ; les prochaines lectures la montreront (5 et 20 s plus tard, sauf pause).',

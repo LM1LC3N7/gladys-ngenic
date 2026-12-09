@@ -1051,3 +1051,255 @@ test('a new token never waits more than 3 s for a read of the old one (I9)', asy
   await advance(15 * SECOND, 100);
   await saved;
 });
+
+// --- Review r4 ----------------------------------------------------------------------------
+
+test('a 5xx of nodestatus holds that route only: the round is published, the devices stay reachable, a setpoint goes (I11)', async (t) => {
+  const ngenic = fakeNgenic();
+  const store = memoryStore();
+  const { gladys, advance, command } = await setup(t, { config: SETPOINTS, ngenic, store });
+  ngenic.fail('nodestatus', { status: 500, times: 1000 });
+  ngenic.room(TUNE, LIVING).targetTemperature = 20;
+  ngenic.measurements[TUNE].temperature_C[0].value = 22.5;
+  await advance(5 * MINUTE + 10 * SECOND, SECOND);
+  assert.equal(last(gladys, roomDevice(LIVING), 'target-temperature'), 20);
+  assert.equal(last(gladys, roomDevice(LIVING), 'temperature'), 22.5);
+  assert.equal(gladys.fake.connectionStatus.connected, true);
+  assert.doesNotMatch(message(gladys).en, /Not read|not reachable/);
+  const badges = gladys.fake.transports.filter((b) => b.device_external_id === roomDevice(LIVING));
+  assert.equal(badges.at(-1).transport, DEVICE_TRANSPORTS.CLOUD);
+  // That route only is paused (persisted); never the Tune.
+  assert.ok(store.data.routePauses[`${TUNE}:status`] > Date.now());
+  assert.equal(store.data.tunePauses[TUNE], undefined);
+  const ack = await command(roomDevice(LIVING), 'target-temperature', 19);
+  assert.equal(ok(ack), true, error(ack));
+  // Spaced: the failing route is asked less often than the rooms.
+  const rooms = () =>
+    ngenic.requests.filter((r) => r.method === 'GET' && r.path === `/tunes/${TUNE}/rooms`).length;
+  const [r0, s0] = [rooms(), ngenic.count('nodestatus')];
+  await advance(HOUR, 10 * SECOND);
+  assert.ok(rooms() - r0 >= 10);
+  assert.ok(ngenic.count('nodestatus') - s0 <= 4, `${ngenic.count('nodestatus') - s0}`);
+});
+
+test('a command refused by a pause tells its real cause: a 5xx is never "slow down" (I11)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { command, advance } = await setup(t, { config: SETPOINTS, ngenic });
+  ngenic.fail(`GET /tunes/${TUNE}/rooms`, { status: 503, headers: { 'retry-after': '3600' } });
+  await advance(5 * MINUTE + 10 * SECOND, SECOND);
+  const ack = await command(roomDevice(LIVING), 'target-temperature', 20);
+  assert.match(error(ack), /en panne \(HTTP 5xx\)/);
+  assert.doesNotMatch(error(ack), /ralentir/);
+  assert.equal(puts(ngenic).length, 0);
+});
+
+test('an account pause tells its cause, kept across a restart (I11)', async (t) => {
+  for (const [data, text] of [
+    [{ pausedUntil: NOW + HOUR, pauseKind: 'rate' }, /ralentir \(HTTP 429/],
+    [{ pausedUntil: NOW + HOUR, pauseKind: 'down' }, /en panne \(HTTP 5xx\)/],
+    // An older /data that did not say why: never a cause it does not know.
+    [{ pausedUntil: NOW + HOUR }, /limite de requêtes ou panne/],
+  ]) {
+    await t.test(JSON.stringify(data), async (t2) => {
+      const store = memoryStore(data);
+      const { command, ngenic } = await setup(t2, { config: SETPOINTS, store, create: false });
+      const ack = await command(roomDevice(LIVING), 'target-temperature', 20);
+      assert.match(error(ack), text);
+      assert.equal(ngenic.requests.length, 0);
+    });
+  }
+});
+
+test('a 5xx of the list of Tune systems: a command says "failing", the cause persisted (I11)', async (t) => {
+  const ngenic = fakeNgenic();
+  ngenic.fail('GET /tunes', { status: 502 });
+  const store = memoryStore();
+  const { command } = await setup(t, { config: SETPOINTS, ngenic, store, create: false });
+  assert.equal(store.data.pauseKind, 'down');
+  const ack = await command(roomDevice(LIVING), 'target-temperature', 20);
+  assert.match(error(ack), /en panne \(HTTP 5xx\)/);
+});
+
+test('a floor accepted but applied late keeps its guard: the previous value asked again is sent (r4, Q6)', async (t) => {
+  const ngenic = fakeNgenic();
+  ngenic.room(TUNE, LIVING).targetTemperature = 18;
+  const { command, advance } = await setup(t, { config: SETPOINTS, ngenic });
+  // Ngenic answers at once and applies 4 s later.
+  ngenic.applyDelay = 4000;
+  const floor = await command(roomDevice(LIVING), 'target-temperature', 12, { wait: 2500 });
+  assert.match(error(floor), /pas encore appliquée/);
+  const again = await command(roomDevice(LIVING), 'target-temperature', 18);
+  assert.deepEqual(
+    livingPuts(ngenic).map((r) => r.body.targetTemperature),
+    [12, 18],
+    error(again),
+  );
+  await advance(10 * SECOND, 100);
+  assert.equal(ngenic.room(TUNE, LIVING).targetTemperature, 18);
+});
+
+test('a floor is followed by the reads at 5 and 20 s, and spaces the next command (r4, Q7)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { start, advance, command } = await setup(t, { config: SETPOINTS, ngenic });
+  const reads = () =>
+    ngenic.requests.filter((r) => r.method === 'GET' && r.path === `/tunes/${TUNE}/rooms`).length;
+  const before = reads();
+  const floor = start(roomDevice(LIVING), 'target-temperature', 12);
+  await until(advance, () => floor.value !== undefined, 5 * SECOND, 20);
+  assert.equal(ok(floor.value), true, error(floor.value));
+  const soon = await command(roomDevice(LIVING), 'target-temperature', 20, { wait: 300 });
+  assert.match(error(soon), /en cours/);
+  await advance(25 * SECOND, 100);
+  assert.equal(reads(), before + 2);
+});
+
+test('a floor whose first try did not leave is tried again within 250 ms (r4, Q8)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { command } = await setup(t, { ngenic });
+  ngenic.fail('PUT', { unsent: true });
+  const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
+  assert.equal(ok(ack), true, error(ack));
+  assert.equal(puts(ngenic).length, 1);
+});
+
+test('a floor that never left: "nothing sent", never "without confirmation", never later (r4, Q20)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { command, advance } = await setup(t, { ngenic });
+  ngenic.fail('PUT', { unsent: true, times: 2 });
+  const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
+  assert.match(error(ack), /non envoyée .*Rien envoyé/);
+  assert.doesNotMatch(error(ack), /sans confirmation/);
+  await advance(30 * MINUTE, 10 * SECOND);
+  assert.equal(puts(ngenic).length, 0);
+});
+
+test('a 404 on the floor PUT is "refused: not applied" (r4, Q9)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { command } = await setup(t, { ngenic });
+  ngenic.fail('PUT', { status: 404 });
+  const ack = await command(roomDevice(LIVING), 'target-temperature', 12);
+  assert.match(error(ack), /refusé la consigne \(HTTP 404\) : non appliquée/);
+});
+
+test('a setpoint with the refused token is refused before any request (r4, Q19)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { app, command, advance, gladys } = await setup(t, { config: SETPOINTS, ngenic });
+  ngenic.tokens.delete(TOKEN);
+  await app.scan();
+  await advance(5 * MINUTE + 10 * SECOND, SECOND);
+  assert.match(message(gladys).en, /refused this token/);
+  const count = ngenic.requests.length;
+  const ack = await command(roomDevice(LIVING), 'target-temperature', 20);
+  assert.match(error(ack), /Aucun jeton utilisable/);
+  assert.equal(ngenic.requests.length, count);
+});
+
+test('a measurement dated more than 5 min ahead is never published (r4, Q18)', async (t) => {
+  const ngenic = fakeNgenic();
+  ngenic.measurements[TUNE].temperature_C[0].time = NOW + 10 * MINUTE;
+  const { gladys } = await setup(t, { ngenic });
+  assert.equal(last(gladys, roomDevice(LIVING), 'temperature'), undefined);
+  assert.equal(last(gladys, roomDevice(LIVING), 'humidity'), 41.2);
+});
+
+test('stop() during a failing getConfig or /data load: nothing armed again (r4, Q22)', async (t) => {
+  const store = memoryStore(null, { unreadable: 'EIO' });
+  const { app, advance } = await setup(t, { store, create: false });
+  let calls = 0;
+  const pending = app.gladysConnected(() => {
+    calls += 1;
+    return new Promise((_, reject) => setTimeout(() => reject(new Error('Gladys busy')), 500));
+  });
+  const loading = app.loadMemory();
+  await bounded(app.stop(), 'stop()');
+  await advance(SECOND, 50);
+  await pending;
+  await loading;
+  const loads = store.loads;
+  await advance(2 * MINUTE, SECOND);
+  assert.equal(calls, 1);
+  assert.equal(store.loads, loads);
+});
+
+test('a refusal met while /data was unreadable is written once /data is back (r4, Q23)', async (t) => {
+  const ngenic = fakeNgenic({ token: OTHER_TOKEN });
+  const store = memoryStore({ pausedUntil: 0 }, { unreadable: 'EIO' });
+  const { app, gladys, advance } = await setup(t, { ngenic, store, create: false });
+  const tested = gladys.fake.action(ACTIONS.TEST_CONNECTION);
+  await advance(2 * SECOND, 50);
+  await tested;
+  assert.match(message(gladys).en, /refused this token/);
+  store.unreadable = undefined;
+  await advance(11 * SECOND, SECOND);
+  await bounded(app.stop(), 'stop()');
+  assert.deepEqual(store.data.refused, fingerprintsOf(store.data.salt, TOKEN));
+});
+
+test('stop() while a new token waits for the old read: nothing starts, no request (r4, m11)', async (t) => {
+  const ngenic = fakeNgenic();
+  ngenic.tokens.add(OTHER_TOKEN);
+  const { app, gladys, advance } = await setup(t, { ngenic });
+  const roomsPath = `/tunes/${TUNE}/rooms`;
+  const reads = () => ngenic.requests.filter((r) => r.path === roomsPath).length;
+  const before = reads();
+  ngenic.fail(`GET ${roomsPath}`, { hang: true });
+  await until(advance, () => reads() > before);
+  const saved = gladys.fake.configUpdated({ token: OTHER_TOKEN });
+  await advance(100, 50);
+  await bounded(app.stop(), 'stop()');
+  const count = ngenic.requests.length;
+  await advance(HOUR, MINUTE);
+  await saved;
+  assert.equal(ngenic.requests.length, count);
+  assert.equal(app.stopped, true);
+});
+
+test('a command answered after stop() arms no timer (r4, m12)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { app, start, advance } = await setup(t, { ngenic });
+  ngenic.fail('PUT', { delay: 1500 });
+  const live = new Set();
+  let watching = false;
+  const timers = app.timers;
+  app.timers = {
+    setTimeout(fn, ms) {
+      const handle = timers.setTimeout(() => {
+        live.delete(handle);
+        fn();
+      }, ms);
+      if (watching) {
+        live.add(handle);
+      }
+      return handle;
+    },
+    clearTimeout(handle) {
+      live.delete(handle);
+      timers.clearTimeout(handle);
+    },
+  };
+  const floor = start(roomDevice(LIVING), 'target-temperature', 12);
+  await advance(500, 50);
+  assert.equal(puts(ngenic).length, 1);
+  watching = true;
+  await bounded(app.stop(), 'stop()');
+  await advance(3 * SECOND, 50);
+  assert.ok(floor.value, 'the floor was answered');
+  assert.equal(live.size, 0, 'no timer left after stop()');
+});
+
+test('a battery is published only from a node status read in that round (r4, m13)', async (t) => {
+  const ngenic = fakeNgenic();
+  const { gladys, advance } = await setup(t, { ngenic });
+  const id = feature(roomDevice(LIVING), 'battery');
+  const batteries = () =>
+    gladys.fake.states.filter((s) => s.device_feature_external_id === id).length;
+  assert.equal(last(gladys, roomDevice(LIVING), 'battery'), 86);
+  ngenic.fail('nodestatus', { status: 404, times: 1000 });
+  const count = batteries();
+  await advance(2 * HOUR, 10 * SECOND);
+  assert.equal(batteries(), count);
+  // The rest is still read and published.
+  ngenic.room(TUNE, LIVING).targetTemperature = 20;
+  await advance(6 * MINUTE, 10 * SECOND);
+  assert.equal(last(gladys, roomDevice(LIVING), 'target-temperature'), 20);
+});

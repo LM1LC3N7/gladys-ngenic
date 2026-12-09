@@ -2,8 +2,12 @@
 // What must survive a restart, in /data (the only writable place of the
 // container), in ngenic-state.json, readable by the container user only
 // (0600):
-//   - `pausedUntil`: the end of an account pause after an HTTP 429 (wall clock);
-//   - `tunePauses`: { tuneId: until } after a 5xx of that Tune's routes;
+//   - `pausedUntil`: the end of an account pause (wall clock), and
+//     `pauseKind`: why ('rate': a 429 or X-RateLimit-Remaining 0; 'down': a
+//     5xx of the list of Tune systems; 'either': an older file that did not say);
+//   - `tunePauses`: { tuneId: until } after a 5xx of that Tune's rooms;
+//   - `routePauses`: { 'tuneId:route': until } after a 5xx of a secondary
+//     route (nodes, a measurement type, node status): that route only;
 //   - `refused`: two 8-bit fingerprints (salted, different labels) of a token
 //     Ngenic refused, so that a restart never sends it again on its own; a
 //     new token is always tried (src/app.js also compares the refused value,
@@ -181,6 +185,17 @@ export function normalizeMemory(raw, now) {
       tunePauses[id] = end;
     }
   }
+  const routePauses = {};
+  for (const [key, value] of Object.entries(own(raw, 'routePauses') ?? {}).slice(
+    0,
+    LIMITS.tunes * 4,
+  )) {
+    const end = until(value, TIMINGS.pauseMax);
+    if (KEY.test(key) && end > 0) {
+      routePauses[key] = end;
+    }
+  }
+  const kind = own(raw, 'pauseKind');
   const sourceTimes = {};
   for (const [key, time] of Object.entries(own(raw, 'sourceTimes') ?? {}).slice(0, 256)) {
     if (KEY.test(key) && Number.isFinite(time) && time > 0 && time <= now + TIMINGS.staleAfter) {
@@ -196,7 +211,9 @@ export function normalizeMemory(raw, now) {
         ? [...refused]
         : null,
     pausedUntil: until(own(raw, 'pausedUntil'), TIMINGS.pauseMax),
+    pauseKind: kind === 'rate' || kind === 'down' ? kind : 'either',
     tunePauses,
+    routePauses,
     sourceTimes,
   };
 }
@@ -205,6 +222,8 @@ export const serializeMemory = (m) => ({
   salt: m.salt,
   refused: m.refused,
   pausedUntil: m.pausedUntil,
+  pauseKind: m.pauseKind,
   tunePauses: m.tunePauses,
+  routePauses: m.routePauses,
   sourceTimes: m.sourceTimes,
 });
