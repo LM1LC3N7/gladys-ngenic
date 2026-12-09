@@ -60,8 +60,9 @@ unreadable and without reading the room first. Only `{"targetTemperature": 12}`
 is sent. When Ngenic does not confirm it, it is kept in `/data` with the
 setpoint(s) it replaced (the one last read, and that of a command of the room
 still under way), and the following reads decide: each one reads **that room
-again for it** (a dedicated GET, never the values kept in memory, never sooner
-than 1 min after its last send). If the room shows 12 °C, done. If it still
+again for it** (a dedicated GET, never the values kept in memory); the room is
+also read 5 s and 20 s after the click. If the room shows 12 °C, done. Nothing
+else is decided sooner than 1 min after its last send. If it still
 shows a setpoint it replaced, the floor is sent again (3 times at most, for
 24 h at most, restarts included). Any other value read (changed in the Ngenic
 app meanwhile) is not overwritten: the floor is dropped (only a change made in
@@ -70,11 +71,21 @@ replaced is unknown (no read yet, or the room already showed 12 °C), it is
 **never sent again on its own**. After a restart or a new token, a kept floor
 is never sent blind: the room is read first, with the same rules.
 
+Ngenic does not date a change. A floor applied whose answer was lost looks
+like a floor not applied as long as no read shows 12 °C: if, in that time,
+the setpoint it replaced is set again in the Ngenic app (back to 18 °C after
+a floor over 18 °C, for example), that value can be taken for the floor not
+applied, and the floor sent again over it. The reads at 5 s and 20 s shorten
+that window to the first seconds after the click; past them, a setpoint put
+back in the app is not overwritten.
 The floor is refused, nothing sent: without a token in the configuration, with
 the token Ngenic refused, when Ngenic answers 401 or 404 to it (the room is
 gone), or when the room is no longer on the account. A command of the same room
-that had not left yet when the floor was asked is dropped; one asked after it
-and accepted by Ngenic cancels its re-sends, one asked before it never does.
+that had not left yet when the floor was asked is dropped. One asked after it
+that leaves cancels its re-sends for good (until a new floor), even without an
+answer, on a dropped connection or a 5xx: the floor is sent again only if
+that command surely did not apply (Ngenic answered a 3xx, a 4xx or a 429, or it
+never left). One asked before it never cancels them.
 Ngenic heats according to the room chosen as `activeControl` in its app: a
 floor confirmed on another room may change nothing to the heating. If not seen
 applied after 3 re-sends (or its replaced setpoint unknown), the status says

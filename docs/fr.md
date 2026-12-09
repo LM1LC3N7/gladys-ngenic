@@ -62,8 +62,9 @@ avec `/data` lent ou illisible et sans relire la pièce avant. Seul
 dans `/data` avec la ou les consignes qu’elle remplace (la dernière lue, et
 celle d’une commande de la pièce encore en cours), et les lectures suivantes
 décident : chacune **relit cette pièce pour elle** (un GET dédié, jamais les
-valeurs gardées en mémoire, jamais moins d’1 min après son dernier envoi).
-Pièce à 12 °C : terminé. Pièce qui montre encore une consigne remplacée :
+valeurs gardées en mémoire) ; la pièce est aussi relue 5 s et 20 s après le
+clic. Pièce à 12 °C : terminé. Rien d’autre n’est décidé moins d’1 min après
+son dernier envoi. Pièce qui montre encore une consigne remplacée :
 renvoi (3 fois au plus, pendant 24 h au plus, redémarrages compris). Toute
 autre valeur lue (changée entre-temps dans l’application Ngenic) n’est pas
 écrasée : le plancher est abandonné (seul un changement fait dans l’instant
@@ -72,12 +73,23 @@ entre cette lecture et le renvoi pourrait l’être). Si la consigne remplacée 
 lui-même**. Après un redémarrage ou un nouveau jeton, un plancher gardé ne part
 jamais à l’aveugle : la pièce est relue d’abord, mêmes règles.
 
+Ngenic ne date pas les changements. Un plancher appliqué dont la réponse s’est
+perdue ressemble à un plancher non appliqué tant qu’aucune lecture ne montre
+12 °C : si, dans ce délai, la consigne qu’il remplace est remise dans
+l’application Ngenic (retour à 18 °C après un plancher posé sur 18 °C, par
+exemple), cette valeur peut être prise pour un plancher non appliqué, et le
+plancher renvoyé par-dessus. Les lectures à 5 s et 20 s réduisent ce délai aux
+premières secondes après le clic ; au-delà, une consigne remise dans
+l’application n’est pas écrasée.
 Le plancher est refusé, rien envoyé : sans jeton dans la configuration, avec
 le jeton refusé par Ngenic, quand Ngenic lui répond 401 ou 404 (pièce
 disparue), ou quand la pièce n’est plus sur le compte. Une commande de la même
-pièce pas encore partie quand le plancher est demandé est abandonnée ; une
-commande demandée après lui et acceptée par Ngenic annule ses renvois, une
-commande demandée avant lui jamais. Ngenic chauffe d’après la pièce choisie
+pièce pas encore partie quand le plancher est demandé est abandonnée. Une
+commande demandée après lui et partie annule ses renvois pour de bon (jusqu’à
+un nouveau plancher), même sans réponse, connexion coupée ou 5xx : le plancher
+n’est renvoyé que si cette commande n’a sûrement pas été appliquée (Ngenic a
+répondu 3xx, 4xx ou 429, ou elle n’est jamais partie). Une commande demandée
+avant lui ne les annule jamais. Ngenic chauffe d’après la pièce choisie
 comme `activeControl` dans son application : un plancher confirmé sur une
 autre pièce peut ne rien changer au chauffage. Non vu appliqué après 3 renvois
 (ou consigne remplacée inconnue), l’état le dit.

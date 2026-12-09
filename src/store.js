@@ -104,7 +104,7 @@ export function fileStore(
 /**
  * For the tests: the same JSON round trip as the file. `failing` refuses
  * every save; `unreadable` (an error code) fails every load; `frozenLoad` /
- * `frozenSave`: the promise never settles.
+ * `frozenSave`: the promise does not settle (a frozen load settles at `thaw()`).
  */
 export function memoryStore(initial = null, options = {}) {
   return {
@@ -115,10 +115,18 @@ export function memoryStore(initial = null, options = {}) {
     unreadable: options.unreadable,
     frozenLoad: options.frozenLoad ?? false,
     frozenSave: options.frozenSave ?? false,
+    parked: [],
+    /** The volume answers again: the loads held settle now. */
+    thaw() {
+      this.frozenLoad = false;
+      for (const resolve of this.parked.splice(0)) {
+        resolve(this.load());
+      }
+    },
     async load() {
       this.loads += 1;
       if (this.frozenLoad) {
-        return new Promise(() => {});
+        return new Promise((resolve) => this.parked.push(resolve));
       }
       if (this.unreadable) {
         return { status: 'unreadable', code: this.unreadable };

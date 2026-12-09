@@ -52,10 +52,25 @@ real Ngenic API (no account): first real user feedback needed.
   /data comes back, a kept floor is read first, never sent blind (the fiche's
   "arrêt d'état gardé part d'après /data" gives way to "never overwrite the
   Ngenic app": a floor is a setpoint, not a stop). Its body is
-  `{ targetTemperature: 12 }` only, never a remembered `activeControl`. A
-  command of the room cancels its re-sends only if it arrived after it and
-  Ngenic accepted it (2xx); an older one landing late never does. Refused
-  unsent, nothing kept, without a token or with the refused one.
+  `{ targetTemperature: 12 }` only, never a remembered `activeControl`. An
+  older command landing late never cancels its re-sends. Refused unsent,
+  nothing kept, without a token or with the refused one.
+- 2026-12-09 (review r2, I8) — A command of the room asked after the floor
+  replaces it as soon as it leaves (`beforeSend`: the floor leaves /data
+  there), for good until a new floor, whatever its answer: silence, dropped
+  connection, 5xx (fiche § 4: "seulement si elle est partie"). The floor is
+  kept again only when that command surely did not apply: never sent, or
+  answered 3xx/4xx/429 (`leftFor`), and no new floor meanwhile. A command
+  still on its way (not left yet) holds the decision to the next read.
+- 2026-12-09 (review r2, m8) — Ngenic does not date a change: a floor
+  applied whose answer was lost, then the replaced value put back in the app,
+  cannot be told from a floor not applied (A-B-A, said in the docs). Reads of
+  the room at 5 s and 20 s after the floor shorten that window: they only see
+  12 °C (floor done), never re-send; re-sends still wait 1 min.
+- 2026-12-09 (review r2, m9) — One `store.load()` in flight at a time: a
+  frozen /data is waited on again (3 s each try, status "unreadable
+  (timeout)"), never loaded twice at once (each frozen `open` would hold a
+  thread of libuv, the DNS lookups among them).
 - 2026-12-09 (review r1, I4) — The normal setpoint sends `targetTemperature`
   only too (official example): `activeControl` picks the room that drives the
   heating, the Ngenic app's choice; the command no longer needs it in the
