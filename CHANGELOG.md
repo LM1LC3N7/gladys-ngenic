@@ -10,6 +10,8 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
 ### Added
 
 - Ngenic Tune through the Ngenic Tune Public API v3 and a personal access
@@ -23,3 +25,6 @@ the notes of the version's GitHub Release.
 - Token refused: stop persisted (two 8-bit fingerprints), lifted by a new
   token or the "Test the connection" button; rate limits (429,
   X-RateLimit-*) paused and persisted.
+
+[Unreleased]: https://github.com/LM1LC3N7/gladys-ngenic/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/LM1LC3N7/gladys-ngenic/releases/tag/v0.1.1

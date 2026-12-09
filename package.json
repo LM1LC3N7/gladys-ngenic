@@ -1,6 +1,6 @@
 {
   "name": "gladys-ngenic",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Gladys Assistant external integration for the Ngenic Tune smart thermostat, through the Ngenic Tune Public API and a personal access token: room and outdoor temperatures, humidity, battery, optional bounded setpoint. Unofficial, not affiliated with Ngenic.",
   "type": "module",
