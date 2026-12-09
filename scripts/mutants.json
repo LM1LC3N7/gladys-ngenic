@@ -1,0 +1,176 @@
+[
+  {
+    "name": "option ignored on arrival",
+    "file": "src/app.js",
+    "from": "      return this.floorCommand(target, received);\n    }\n    if (!this.config.allowSetpoints) {",
+    "to": "      return this.floorCommand(target, received);\n    }\n    if (false) {"
+  },
+  {
+    "name": "option not checked before send",
+    "file": "src/app.js",
+    "from": "  checkBeforeSend(generation, account, target, tenths, floors) {\n    if (!this.config.allowSetpoints) {",
+    "to": "  checkBeforeSend(generation, account, target, tenths, floors) {\n    if (false) {"
+  },
+  {
+    "name": "floor not protective",
+    "file": "src/app.js",
+    "from": "if (tenths === FLOOR) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "pause ignored by commands",
+    "file": "src/app.js",
+    "from": "if (this.accountPaused() || this.tunePaused(target.tuneId)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "floor seq ignored",
+    "file": "src/app.js",
+    "from": "?? 0) !== floors) {",
+    "to": "?? 0) !== floors && false) {"
+  },
+  {
+    "name": "bounds off",
+    "file": "src/app.js",
+    "from": "if (tenths < low || tenths > high) {",
+    "to": "if (tenths < low) {"
+  },
+  {
+    "name": "ceiling ignored",
+    "file": "src/app.js",
+    "from": "Math.min(SETPOINT.max, this.config.ceiling) * 10",
+    "to": "SETPOINT.max * 10"
+  },
+  {
+    "name": "already so without read",
+    "file": "src/app.js",
+    "from": "if (before === tenths && !this.guardActive(key)) {",
+    "to": "if (true) {"
+  },
+  {
+    "name": "read-back not required",
+    "file": "src/app.js",
+    "from": "if (shown === tenths) {",
+    "to": "if (true) {"
+  },
+  {
+    "name": "401 on PUT not a refusal",
+    "file": "src/app.js",
+    "from": "(err.status === 401 || err.status === 404)) {\n        // Documented",
+    "to": "(err.status === 404)) {\n        // Documented"
+  },
+  {
+    "name": "rate limit header ignored",
+    "file": "src/app.js",
+    "from": "if (remaining === 0) {",
+    "to": "if (remaining === -1) {"
+  },
+  {
+    "name": "refused token retried",
+    "file": "src/app.js",
+    "from": "} else if (this.isRefused(this.config.token) && !force) {",
+    "to": "} else if (false) {"
+  },
+  {
+    "name": "refusal not persisted",
+    "file": "src/app.js",
+    "from": "this.memory.refused = fingerprintsOf(this.memory.salt, this.config.token);",
+    "to": "this.memory.refused = null;"
+  },
+  {
+    "name": "storage ignored",
+    "file": "src/app.js",
+    "from": "if (this.storeState !== 'ok' && !force) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "unreadable store overwritten",
+    "file": "src/app.js",
+    "from": "      return Promise.resolve(false);",
+    "to": "      return this.store.save(serializeMemory(this.memory)).then(() => true, () => false);"
+  },
+  {
+    "name": "stale measurement published",
+    "file": "src/app.js",
+    "from": "return old <= TIMINGS.staleAfter && old >= -5 * 60 * SECOND ? m : undefined;",
+    "to": "return m;"
+  },
+  {
+    "name": "source time dedupe off",
+    "file": "src/app.js",
+    "from": "if (!republish && last !== undefined && entry.time <= last) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "secondary not spaced",
+    "file": "src/app.js",
+    "from": "    if (entry && entry.until > this.mono()) {\n      return;\n    }",
+    "to": ""
+  },
+  {
+    "name": "floor resends unbounded",
+    "file": "src/app.js",
+    "from": "      if (floor.sends >= LIMITS.floorResends) {",
+    "to": "      if (false) {"
+  },
+  {
+    "name": "floor overwrites a later app change",
+    "file": "src/app.js",
+    "from": "if (floor.from !== null && shown !== tenthsOf(floor.from)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "floor kept after a newer accepted setpoint",
+    "file": "src/app.js",
+    "from": "    if (this.memory.floors[key]) {\n      delete this.memory.floors[key];\n      void this.saveMemory();\n    }\n    await this.readBack",
+    "to": "    await this.readBack"
+  },
+  {
+    "name": "token refusal on any 401",
+    "file": "src/ngenic/client.js",
+    "from": "      throw new NgenicError(CODES.HTTP, {\n        status: answer.status,",
+    "to": "      if (answer.status === 401) throw new NgenicError(CODES.REFUSED, { status: 401, sent: true });\n      throw new NgenicError(CODES.HTTP, {\n        status: answer.status,"
+  },
+  {
+    "name": "Date header ignored",
+    "file": "src/ngenic/client.js",
+    "from": "  return Math.max(0, at - (serverNow ?? localNow));",
+    "to": "  return Math.max(0, at - localNow);"
+  },
+  {
+    "name": "future floor accepted",
+    "file": "src/store.js",
+    "from": "      at <= now &&",
+    "to": ""
+  },
+  {
+    "name": "pause unbounded on load",
+    "file": "src/store.js",
+    "from": "Number.isFinite(value) && value > now ? Math.min(value, now + max) : 0;",
+    "to": "Number.isFinite(value) && value > now ? value : 0;"
+  },
+  {
+    "name": "battery for a mains node",
+    "file": "src/model.js",
+    "from": "const max = int(own(entry, 'maxBattery'), 1, 100);",
+    "to": "const max = int(own(entry, 'maxBattery'), 0, 100) || 1;"
+  },
+  {
+    "name": "hasValue ignored",
+    "file": "src/model.js",
+    "from": "own(m, 'hasValue') !== true) {",
+    "to": "false) {"
+  },
+  {
+    "name": "user name used as Tune name",
+    "file": "src/model.js",
+    "from": "name: nameOf(own(entry, 'tuneName')) ?? 'Ngenic Tune',",
+    "to": "name: nameOf(own(entry, 'tuneName')) ?? nameOf(own(entry, 'name')) ?? 'Ngenic Tune',"
+  },
+  {
+    "name": "body size uncapped",
+    "file": "src/ngenic/http.js",
+    "from": "if (size > maxBytes) {",
+    "to": "if (false) {"
+  }
+]
